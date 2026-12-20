@@ -1,0 +1,8 @@
+/engine/
+/backups/
+/*.exe
+/*.zip
+/*.bak
+/layout-error.txt
+
+/Elegia.ico
