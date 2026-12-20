@@ -1,0 +1,1127 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Linq;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+static class Program {
+ [STAThread] static void Main(string[] args) {
+  string home=AppDomain.CurrentDomain.BaseDirectory;
+  if(args.Length>0&&args[0]=="--data-smoke"){
+   try{LocalActions.Verify(home);var root=Path.Combine(home,"engine");var script=StockTests.Build(File.ReadAllText(Path.Combine(root,"utils","test zapret.ps1")));File.WriteAllText(Path.Combine(home,"Проверка","test-bridge.ps1"),script,new UTF8Encoding(true));}
+   catch(Exception e){File.WriteAllText(Path.Combine(home,"Проверка","data-error.txt"),e.ToString());Environment.ExitCode=1;} return;
+  }
+  if(args.Length>0&&args[0]=="--feed-smoke"){
+   try{int a,b; string ip=LocalActions.Download("ipset-service.txt",16*1024*1024);int n=LocalActions.ValidateIpList(ip);LocalActions.MergeHosts("",LocalActions.Download("hosts",2*1024*1024),out a,out b);File.WriteAllText(Path.Combine(home,"Проверка","feeds.txt"),"Official GitHub feeds validated; IPSet entries: "+n+"; hosts entries: "+a);}
+   catch(Exception e){File.WriteAllText(Path.Combine(home,"Проверка","feeds.txt"),e.ToString());Environment.ExitCode=1;} return;
+  }
+  if(args.Length>0 && args[0]=="--smoke") { Environment.ExitCode=Engine.Smoke(home,args.Length>1?args[1]:"4"); return; }
+  if(args.Length>0 && args[0]=="--archive-smoke") { 
+   string result=Path.Combine(home,"archive-test.txt");
+   try { 
+    string temp=Path.Combine(home,"qa-"+Guid.NewGuid().ToString("N")); string eng=Path.Combine(temp,"engine");
+    Directory.CreateDirectory(Path.Combine(eng,"lists")); Directory.CreateDirectory(Path.Combine(eng,"utils"));
+    File.WriteAllText(Path.Combine(eng,"service.bat"),"set \"LOCAL_VERSION=0.0.1\"\r\n");
+    File.WriteAllText(Path.Combine(eng,"lists","list-general-user.txt"),"test.example");
+    string marker=Path.Combine(eng,"utils","youtube_ws.enabled");
+    File.WriteAllText(marker,"qa-value");
+    var rel=Updater.Latest(); Updater.Install(temp,rel);
+    if(Engine.Version(eng)!=rel.Version || File.ReadAllText(Path.Combine(eng,"lists","list-general-user.txt"))!="test.example" || File.ReadAllText(marker)!="qa-value" || File.Exists(Path.Combine(eng,"utils","check_updates.enabled")) || Directory.GetDirectories(Path.Combine(temp,"backups")).Length!=1) throw new Exception("Staging fixture did not preserve data.");
+    File.WriteAllText(result,"Verified ZIP, SHA-256, replacement, settings, copy of previous version: "+rel.Version);
+   }catch(Exception e){File.WriteAllText(result,e.ToString());Environment.ExitCode=1;} return;
+  }
+  if(args.Length>0 && args[0]=="--check") { try { var a=Updater.Latest(); File.WriteAllText(Path.Combine(home,"check-result.txt"),a.Version+" "+a.Name+" "+a.Digest); } catch(Exception e) { File.WriteAllText(Path.Combine(home,"check-result.txt"),e.Message); Environment.ExitCode=1; } return; }
+  Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+  try { if(args.Length>0&&args[0]=="--layout-smoke"){using(var d=new Dashboard(home,true)){d.VerifyLayout();}return;} Application.Run(new Dashboard(home)); }
+  catch(Exception e) { if(args.Length>0){File.WriteAllText(Path.Combine(home,"layout-error.txt"),e.ToString());Environment.ExitCode=1;return;} MessageBox.Show(e.Message,"Elegia Zapret",MessageBoxButtons.OK,MessageBoxIcon.Error); }
+ }
+}
+
+static class Engine {
+ public const string Runner="service.gui.bat";
+ public const string Mark="__ZG__";
+ public static string Version(string dir) {
+  var m=Regex.Match(File.ReadAllText(Path.Combine(dir,"service.bat"),Encoding.UTF8),@"(?im)^\s*set ""LOCAL_VERSION=([0-9]+(?:\.[0-9]+){1,3})""\s*$");
+  if(!m.Success) throw new InvalidDataException("Версия в service.bat не распознана.");
+  return m.Groups[1].Value;
+ }
+ public static string Build(string dir) {
+  var lines=File.ReadAllLines(Path.Combine(dir,"service.bat"),new UTF8Encoding(false,true));
+  var result=new List<string>(); int menus=0;
+  bool fakes=false;
+  foreach(string line in lines) {
+   string t=line.Trim();
+   if(t.Equals(":replace_active_fakes_prompt",StringComparison.OrdinalIgnoreCase)) { fakes=true; }
+   if(t.Equals("echo Fake files:",StringComparison.OrdinalIgnoreCase) && fakes) { result.Add("echo "+Mark+"FAKEFILES"); }
+   if(Regex.IsMatch(t,@"^cls(?:\s*>\s*nul)?$",RegexOptions.IgnoreCase)) { result.Add("echo "+Mark+"CLEAR"); continue; }
+   if(Regex.IsMatch(t,@"^pause(?:\s*>\s*nul)?$",RegexOptions.IgnoreCase)) { result.Add("echo "+Mark+"PAUSE"); result.Add("set /p __zg_pause="); continue; }
+   var m=Regex.Match(t,@"^set\s+/p\s+""([A-Za-z0-9_]+)=([^""]*)""\s*$",RegexOptions.IgnoreCase);
+   if(m.Success) {
+    string key=m.Groups[1].Value; if(key=="menu_choice") menus++;
+    string prompt=m.Groups[2].Value.Trim().Replace("(","^(").Replace(")","^)").Replace("&","^&").Replace("<","^<").Replace(">","^>");
+    result.Add("echo "+Mark+"ASK:"+key+":"+prompt); result.Add("set /p "+key+"=");
+    if(key=="replace_choice") { fakes=false; }
+    continue;
+   }
+   if(t.StartsWith("set /p ",StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("В этой версии появился неизвестный тип запроса.");
+   result.Add(line);
+  }
+  if(menus!=1) throw new InvalidDataException("Не удалось распознать штатное меню service.bat.");
+  return String.Join("\r\n",result)+"\r\n";
+ }
+ public static Process Start(string dir) {
+  File.WriteAllText(Path.Combine(dir,Runner),Build(dir),new UTF8Encoding(false));
+  var i=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"cmd.exe"),"/d /q /c "+Runner+" admin");
+  i.WorkingDirectory=dir; i.UseShellExecute=false; i.CreateNoWindow=true;
+  i.RedirectStandardInput=true; i.RedirectStandardOutput=true; i.RedirectStandardError=true;
+  i.StandardOutputEncoding=Encoding.GetEncoding(866); i.StandardErrorEncoding=i.StandardOutputEncoding;
+  i.EnvironmentVariables["NO_UPDATE_CHECK"]="1";
+  var p=new Process(); p.StartInfo=i; p.EnableRaisingEvents=true; return p;
+ }
+ public static int Smoke(string home,string arg) {
+  var log=new List<string>();
+  try {
+   if(arg!="4"&&arg!="7") return 3;
+   string dir=Path.Combine(home,"engine");
+   using(var p=Start(dir)) {
+    var errors=new StringBuilder(); p.ErrorDataReceived+=(sender,eventArgs)=>{if(eventArgs.Data!=null)lock(errors)errors.AppendLine(eventArgs.Data);}; p.Start(); p.StandardInput.AutoFlush=true; p.BeginErrorReadLine();
+    var read=Task.Factory.StartNew(() => {
+     string line; bool selected=false;
+     while((line=p.StandardOutput.ReadLine())!=null) {
+      log.Add(line);
+      if(line.StartsWith(Mark+"ASK:menu_choice")) { if(!selected) { if(!log.Any(x=>x.TrimStart().StartsWith("13."))) throw new Exception("Main menu missing action 13"); p.StandardInput.WriteLine(arg); selected=true; } else { p.StandardInput.WriteLine("0"); break; } }
+      else if(line.StartsWith(Mark+"ASK:")) { if(!selected) throw new Exception("Unexpected prompt"); p.StandardInput.WriteLine("0"); }
+      else if(line.StartsWith(Mark+"PAUSE")) p.StandardInput.WriteLine("1");
+     }
+    });
+    if(!read.Wait(12000)) { try {p.Kill();} catch{} throw new Exception("Smoke timeout"); }
+    if(!p.WaitForExit(2500)) {try{p.Kill();}catch{} throw new Exception("Batch did not exit");}
+    lock(errors) if(errors.Length>0) log.Add(errors.ToString());
+    if(!log.Any(x=>x.StartsWith(Mark+"ASK:menu_choice")) || (!log.Any(x=>x.StartsWith(Mark+"ASK:")&&!x.StartsWith(Mark+"ASK:menu_choice")))) throw new Exception("No submenu");
+   }
+   File.WriteAllLines(Path.Combine(home,"smoke-"+arg+".txt"),log); return 0;
+  } catch(Exception e) { log.Add(e.ToString()); File.WriteAllLines(Path.Combine(home,"smoke-"+arg+".txt"),log); return 1; }
+ }
+}
+sealed class Pick { public string Id, Caption; public Pick(string id,string x){Id=id;Caption=x;} }
+
+sealed class Surface : Panel {
+ public Color Fill=Color.FromArgb(32,34,41);
+ public int Radius=24;
+ public Surface(){DoubleBuffered=true;ResizeRedraw=true;}
+ protected override void OnPaintBackground(PaintEventArgs e){
+  base.OnPaintBackground(e);
+  if(Width<6||Height<8)return;
+  var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+  var r=new Rectangle(2,2,Width-5,Height-9);
+  for(int s=4;s>=0;s--){
+   using(var shadow=SoftButton.PathFor(new Rectangle(r.X,r.Y+4+s/2,r.Width,r.Height+1),25))
+   using(var b=new SolidBrush(Color.FromArgb(9+s*2,0,0,0)))g.FillPath(b,shadow);
+  }
+  using(var skin=SoftButton.PathFor(r,25)){
+   using(var brush=new LinearGradientBrush(r,Color.FromArgb(39,34,27),Color.FromArgb(23,21,19),23f))g.FillPath(brush,skin);
+   var state=g.Save();
+   g.SetClip(skin);
+   int cx=r.Right-114,cy=r.Top+13;
+   using(var ellipse=new GraphicsPath()){
+    ellipse.AddEllipse(cx-186,cy-119,372,238);
+    using(var glow=new PathGradientBrush(ellipse)){
+     glow.CenterColor=Color.FromArgb(100,155,102,35);
+     glow.SurroundColors=new[]{Color.FromArgb(0,155,102,35)};
+     g.FillPath(glow,ellipse);
+    }
+   }
+   for(int ring=0;ring<5;ring++){
+    int size=69+ring*28;
+    using(var pen=new Pen(Color.FromArgb(32-ring*4,235,174,81),1))
+     g.DrawEllipse(pen,cx-size/2,cy-size/2,size,size);
+   }
+   using(var gold=new Pen(Color.FromArgb(100,235,175,77),1)){
+    g.DrawLine(gold,cx-68,cy+48,cx+70,cy+48);g.DrawLine(gold,cx,cy-20,cx,cy+88);
+   }
+   using(var dot=new SolidBrush(Color.FromArgb(231,175,90)))g.FillEllipse(dot,cx-2,cy+46,5,5);
+   g.Restore(state);
+   using(var border=new Pen(Color.FromArgb(79,66,50)))g.DrawPath(border,skin);
+  }
+ }
+}
+sealed class SoftButton : Button {
+ public string Detail="";
+ public bool Selected=false, Sidebar=false, Navigate=true;
+ public int Radius=17;
+ bool over=false,pressed=false;
+ public SoftButton(){
+  DoubleBuffered=true;ResizeRedraw=true;Cursor=Cursors.Hand;FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;
+  SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
+ }
+ public static GraphicsPath PathFor(Rectangle r,int radius){
+  var p=new GraphicsPath();int d=Math.Max(2,Math.Min(radius*2,Math.Min(r.Width,r.Height)));
+  p.AddArc(r.Left,r.Top,d,d,180,90);p.AddArc(r.Right-d,r.Top,d,d,270,90);
+  p.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);p.AddArc(r.Left,r.Bottom-d,d,d,90,90);p.CloseFigure();return p;
+ }
+ protected override void OnMouseEnter(EventArgs e){over=true;base.OnMouseEnter(e);Invalidate();}
+ protected override void OnMouseLeave(EventArgs e){over=false;pressed=false;base.OnMouseLeave(e);Invalidate();}
+ protected override void OnMouseDown(MouseEventArgs e){pressed=true;base.OnMouseDown(e);Invalidate();}
+ protected override void OnMouseUp(MouseEventArgs e){pressed=false;base.OnMouseUp(e);Invalidate();}
+ protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
+ protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
+ protected override void OnPaint(PaintEventArgs e){
+  var g=e.Graphics;Color backdrop=Parent==null?Color.FromArgb(20,19,18):Parent.BackColor;
+  g.Clear(backdrop);g.SmoothingMode=SmoothingMode.AntiAlias;
+  if(Width<15||Height<16)return;
+  bool hot=Enabled&&over,down=Enabled&&pressed,keyboardFocus=Enabled&&Focused&&ShowFocusCues;
+  Color gold=Color.FromArgb(239,185,101);
+  Color fg=Enabled?Color.FromArgb(248,242,231):Color.FromArgb(120,113,102);
+  Color quiet=Enabled?Color.FromArgb(187,176,158):Color.FromArgb(112,105,95);
+  Color edge=Selected?Color.FromArgb(141,109,66):(hot||keyboardFocus)?Color.FromArgb(177,134,75):Color.FromArgb(67,60,51);
+  int margin=Sidebar?4:7;
+  int lift=hot&&!down?2:0;
+  var box=new Rectangle(margin,(Sidebar?4:5)-lift+(down?2:0),Width-margin*2-1,Height-(Sidebar?10:15));
+  for(int i=6;i>=0;i--){
+   int spread=i/2, dy=3+(6-i)/3+lift;
+   var shadowBox=new Rectangle(box.X-spread,box.Y+dy,box.Width+2*spread,box.Height);
+   using(var shape=PathFor(shadowBox,Radius+spread))
+   using(var shade=new SolidBrush(Color.FromArgb((Sidebar?9:13)+(6-i)*(hot?3:2),0,0,0)))g.FillPath(shade,shape);
+  }
+  Color from,to;
+  if(!Enabled){from=Color.FromArgb(36,33,30);to=Color.FromArgb(29,27,25);}
+  else if(Selected){from=Color.FromArgb(68,52,32);to=Color.FromArgb(48,38,27);}
+  else if(hot){from=Color.FromArgb(58,45,33);to=Color.FromArgb(40,34,28);}
+  else{from=Sidebar?Color.FromArgb(36,33,29):Color.FromArgb(42,38,32);to=Color.FromArgb(29,27,24);}
+  using(var face=PathFor(box,Radius))
+  using(var gradient=new LinearGradientBrush(box,from,to,100f)){
+   g.FillPath(gradient,face);
+   using(var stroke=new Pen(edge))g.DrawPath(stroke,face);
+  }
+  var baseFlags=TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis;
+  if(Sidebar||Detail.Length==0){
+   var centered=new Rectangle(box.X+12,box.Y,Math.Max(1,box.Width-24),box.Height);
+   TextRenderer.DrawText(g,Text,Font,centered,Selected?gold:fg,baseFlags|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+   return;
+  }
+  int x=box.X+23;
+  int textWidth=Math.Max(1,box.Right-x-25);
+  using(var small=new Font("Segoe UI",9.25f)){
+   int detailHeight=Math.Min(34,TextRenderer.MeasureText(g,Detail,small,new Size(textWidth,90),baseFlags|TextFormatFlags.WordBreak).Height);
+   int titleHeight=23, gap=4;
+   int y=box.Top+13;
+   TextRenderer.DrawText(g,Text,Font,new Rectangle(x,y,textWidth,titleHeight),fg,baseFlags|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+   TextRenderer.DrawText(g,Detail,small,new Rectangle(x,y+titleHeight+gap,textWidth,detailHeight+1),quiet,baseFlags|TextFormatFlags.WordBreak);
+  }
+  if(Navigate)using(var pen=new Pen(hot?gold:Color.FromArgb(130,113,89),1.6f)){
+   int ax=box.Right-15,ay=box.Top+box.Height/2;g.DrawLines(pen,new[]{new Point(ax-4,ay-4),new Point(ax,ay),new Point(ax-4,ay+4)});
+  }
+ }
+}
+sealed class Dashboard : Form {
+ readonly string home,dir;
+ readonly Label head=new Label(), status=new Label(), query=new Label(), badge=new Label(), currentProfile=new Label();
+ readonly FlowLayoutPanel buttons=new FlowLayoutPanel();
+ readonly List<SoftButton> nav=new List<SoftButton>();
+ readonly Queue<string> recent=new Queue<string>();
+ readonly System.Windows.Forms.Timer updates=new System.Windows.Forms.Timer{Interval=21600000};
+ readonly System.Windows.Forms.Timer profilePoll=new System.Windows.Forms.Timer{Interval=3000}; readonly ToolTip profileHint=new ToolTip();
+ readonly SoftButton check=new SoftButton(), elevate=new SoftButton();
+ readonly List<Pick> choices=new List<Pick>(), types=new List<Pick>();
+ Pick[] menuPicks=new Pick[0];
+ readonly bool admin=new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+ Process proc; bool mainMenu, updating, captureFiles, closing; Release offered; string lastCheck="", noticed="", outcome="";
+ int section=0, activeAction=-1; bool inlineBatch; string lastDiagnostic="", lastTestReport="";
+ static readonly Color Bg=Color.FromArgb(20,19,18), Side=Color.FromArgb(28,26,23), Fg=Color.FromArgb(248,242,232), Accent=Color.FromArgb(241,190,110), Muted=Color.FromArgb(183,172,154);
+ static readonly string[] Parts={"Служба","Фильтры","Обновления","Инструменты"};
+ static readonly string[] Descs={"Запуск, управление и состояние службы Zapret.","Игровые порты, IPSet, режим YouTube и активные шаблоны.","Версия Zapret, списки и настройки автоматической проверки.","Диагностика подключения и штатные проверки."};
+ static readonly string[] ActionDescriptions={"","Выбрать профиль и установить службу","Остановить и удалить службы Zapret","Проверить службу, драйвер и процесс","Настроить диапазоны TCP и UDP","Выбрать режим фильтрации адресов","Проверять GitHub при запуске и в фоне","Выбрать режим для YouTube","Выбрать шаблон для Discord или игр","Скачать актуальный список адресов","Обновить системный файл hosts","Проверить релизы GitHub и установить новую версию","Проверить возможные конфликты","Открыть штатные проверки профиля"};
+ public Dashboard(string h,bool preview=false) {
+  home=h; dir=Path.Combine(home,"engine");
+  Text="Elegia Zapret"; Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath); MinimumSize=new Size(810,590); Size=new Size(1080,720); StartPosition=FormStartPosition.CenterScreen;
+  Font=new Font("Segoe UI",10); BackColor=Bg; ForeColor=Fg;
+  var grid=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=new Padding(0),BackColor=Bg};
+  grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,238));grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+  var side=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=9,ColumnCount=1,Margin=new Padding(0),Padding=new Padding(18,18,18,17),BackColor=Side};
+  side.RowStyles.Add(new RowStyle(SizeType.Absolute,64));side.RowStyles.Add(new RowStyle(SizeType.Absolute,62));side.RowStyles.Add(new RowStyle(SizeType.Absolute,29));
+  for(int n=0;n<4;n++)side.RowStyles.Add(new RowStyle(SizeType.Absolute,52));
+  side.RowStyles.Add(new RowStyle(SizeType.Percent,100));side.RowStyles.Add(new RowStyle(SizeType.Absolute,31));
+  var brand=new Panel{Dock=DockStyle.Fill,Margin=new Padding(0),BackColor=Side};
+  var emblem=new PictureBox{Location=new Point(4,8),Size=new Size(38,38),SizeMode=PictureBoxSizeMode.Zoom,Image=Icon.ToBitmap()};brand.Controls.Add(emblem);
+  var title=new Label{Text="Elegia Zapret",AutoSize=true,Location=new Point(52,6),Font=new Font("Segoe UI Semibold",13),ForeColor=Fg};brand.Controls.Add(title);
+  var sub=new Label{Text="Управление Zapret",AutoSize=true,Location=new Point(53,32),Font=new Font("Segoe UI",8.5f),ForeColor=Muted};brand.Controls.Add(sub);
+  side.Controls.Add(brand,0,0);
+  var profileBlock=new Panel{Dock=DockStyle.Fill,BackColor=Side,Margin=new Padding(4,0,0,7)};
+  var profileCaption=new Label{Text="АКТИВНЫЙ ПРОФИЛЬ",Location=new Point(3,3),ForeColor=Muted,BackColor=Side,AutoSize=true,Font=new Font("Segoe UI Semibold",8.5f)};
+  currentProfile.Location=new Point(3,22);currentProfile.Size=new Size(192,24);currentProfile.ForeColor=Muted;currentProfile.BackColor=Side;currentProfile.AutoEllipsis=true;currentProfile.Font=new Font("Segoe UI Semibold",10.5f);
+  shelfProfile("Проверяю…",false);
+  profileBlock.Controls.Add(profileCaption);profileBlock.Controls.Add(currentProfile);
+  side.Controls.Add(profileBlock,0,1);
+  side.Controls.Add(new Label{Text="НАВИГАЦИЯ",Padding=new Padding(7,0,0,0),Font=new Font("Segoe UI",8.5f,FontStyle.Bold),ForeColor=Muted,Dock=DockStyle.Fill},0,2);
+  for(int i=0;i<Parts.Length;i++){
+   int idx=i;var item=new SoftButton{Text=Parts[i],Sidebar=true,Dock=DockStyle.Fill,Radius=14,Margin=new Padding(0,0,0,6),Font=new Font("Segoe UI Semibold",10.5f)};
+   item.AccessibleName=Parts[i];item.Click+=(s,e)=>{if(mainMenu&&!updating){section=idx;ShowMain();}};nav.Add(item);side.Controls.Add(item,0,i+3);
+  }
+  var version=new Label{Text="ОТДЕЛЬНАЯ КОПИЯ",ForeColor=Muted,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Padding=new Padding(7,0,0,0),Font=new Font("Segoe UI Semibold",8)};side.Controls.Add(version,0,8);
+  var pane=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=4,ColumnCount=1,Padding=new Padding(31,25,30,17),Margin=new Padding(0),BackColor=Bg};
+  pane.RowStyles.Add(new RowStyle(SizeType.Absolute,128));pane.RowStyles.Add(new RowStyle(SizeType.Absolute,46));pane.RowStyles.Add(new RowStyle(SizeType.Percent,100));pane.RowStyles.Add(new RowStyle(SizeType.Absolute,37));
+  var tile=new Surface{Dock=DockStyle.Fill,BackColor=Bg,Margin=new Padding(0,0,0,4)};
+  var eyebrow=new Label{Text="ПАНЕЛЬ УПРАВЛЕНИЯ",Location=new Point(24,18),AutoSize=true,ForeColor=Accent,BackColor=Color.Transparent,Font=new Font("Segoe UI Semibold",8.5f)};
+  head.Location=new Point(22,37);head.Size=new Size(390,49);head.Font=new Font("Segoe UI Semibold",23);head.BackColor=Color.Transparent;head.ForeColor=Fg;
+  badge.Location=new Point(25,92);badge.Size=new Size(560,23);badge.Font=new Font("Segoe UI",9.5f);badge.BackColor=Color.Transparent;badge.ForeColor=Muted;badge.Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top;badge.AutoEllipsis=true;
+  tile.Controls.AddRange(new Control[]{eyebrow,head,badge});tile.SizeChanged+=(s,e)=>{badge.Width=Math.Max(140,tile.Width-54);head.Width=Math.Max(160,tile.Width-45);};
+  query.Dock=DockStyle.Fill;query.Padding=new Padding(3,0,0,0);query.TextAlign=ContentAlignment.MiddleLeft;query.Text="Загрузка меню…";query.ForeColor=Muted;query.AutoEllipsis=true;
+  buttons.Dock=DockStyle.Fill;buttons.AutoScroll=true;buttons.WrapContents=true;buttons.BackColor=Bg;buttons.Margin=new Padding(0);buttons.Padding=new Padding(0,0,0,5);
+  buttons.Resize+=(s,e)=>FitCards();
+  status.Dock=DockStyle.Fill;status.AutoEllipsis=true;status.TextAlign=ContentAlignment.MiddleLeft;status.ForeColor=Muted;status.Padding=new Padding(3,0,0,0);status.Font=new Font("Segoe UI",9);
+  pane.Controls.Add(tile,0,0);pane.Controls.Add(query,0,1);pane.Controls.Add(buttons,0,2);pane.Controls.Add(status,0,3);
+  grid.Controls.Add(side,0,0);grid.Controls.Add(pane,1,0);Controls.Add(grid);
+  check.Text="Проверить обновления";check.Enabled=true;
+  elevate.Enabled=!admin;
+  updates.Tick+=async(s,e)=>{if(mainMenu && File.Exists(Path.Combine(dir,"utils","check_updates.enabled"))) await Check(false);};
+  profilePoll.Tick+=(s,e)=>RefreshProfile();
+  if(!preview)Shown+=async (s,e)=>{ OpenEngine(); RefreshProfile(); profilePoll.Start(); updates.Start(); if(File.Exists(Path.Combine(dir,"utils","check_updates.enabled"))) await Check(false); };
+  FormClosing+=(s,e)=>{ if(updating){e.Cancel=true;return;} if(proc!=null&&!proc.HasExited&&!mainMenu&&MessageBox.Show(this,"Действие ещё открыто. Всё равно закрыть интерфейс?","Elegia Zapret",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){e.Cancel=true;return;} closing=true; profilePoll.Stop(); updates.Stop(); StopEngine(); };
+  head.Text=Parts[0];RefreshStatus();
+ }
+ void CaptureOption(string folder,string name){Application.DoEvents();using(var b=new Bitmap(Width,Height)){DrawToBitmap(b,new Rectangle(0,0,b.Width,b.Height));b.Save(Path.Combine(folder,name),System.Drawing.Imaging.ImageFormat.Png);}}
+ public void VerifyLayout(){
+  string checkDir=Path.Combine(home,"Проверка");Directory.CreateDirectory(checkDir);
+  menuPicks=Enumerable.Range(0,14).Select(k=>new Pick(k.ToString(),Names[k])).ToArray();
+  Size=new Size(1080,720);StartPosition=FormStartPosition.Manual;Location=new Point(-11500,-11500);ShowInTaskbar=false;
+  Show();Application.DoEvents();
+  shelfProfile("Не запущен",false); if(currentProfile.Text!="Не запущен"||currentProfile.ForeColor!=Muted)throw new Exception("Inactive profile rendering failed");
+  shelfProfile(ProfileName("general (ALT3).bat"),true); if(currentProfile.Text!="general (ALT3)"||currentProfile.ForeColor!=Accent)throw new Exception("Active profile rendering failed");
+  int[] expected={admin?3:4,4,4,2};
+  for(int n=0;n<4;n++){
+   if(n==0){section=0;ShowMain();}else nav[n].PerformClick();
+   Application.DoEvents();
+   if(section!=n||buttons.Controls.Count!=expected[n]||head.Text!=Parts[n]||!nav[n].Selected||!buttons.Controls.OfType<SoftButton>().All(c=>c.Right<=buttons.ClientSize.Width))
+    throw new Exception("Layout navigation failed in "+Parts[n]);
+   if(n==0||n==2)using(var bitmap=new Bitmap(Width,Height)){DrawToBitmap(bitmap,new Rectangle(0,0,bitmap.Width,bitmap.Height));bitmap.Save(Path.Combine(checkDir,n==0?"Actions-Service.png":"Actions-Updates.png"),System.Drawing.Imaging.ImageFormat.Png);}
+  }
+  section=1;ShowMain();IpsetPicker();if(!buttons.Controls.OfType<TableLayoutPanel>().SelectMany(c=>c.Controls.OfType<GoldPicker>()).Any(x=>x.Items.Count==3))throw new Exception("IPSet picker missing.");
+  var ipPicker=buttons.Controls.OfType<TableLayoutPanel>().SelectMany(c=>c.Controls.OfType<GoldPicker>()).Single();
+  for(int n=0;n<18;n++){
+   ipPicker.PerformClick();Application.DoEvents();
+   if(!ipPicker.OptionsPanel.Visible)throw new Exception("Dropdown did not open.");
+   if(n%2==0){ipPicker.CommitChoice(n%3); if(ipPicker.SelectedIndex!=n%3)throw new Exception("Dropdown choice failed.");}
+   else ipPicker.PerformClick();
+   Application.DoEvents();
+   if(ipPicker.OptionsPanel.Visible||ipPicker.OptionsPanel.IsDisposed)throw new Exception("Dropdown did not close cleanly.");
+  }
+  ipPicker.PerformClick();CaptureOption(checkDir,"Inline-IPSet.png");ipPicker.PerformClick();
+  CaptureOption(checkDir,"Actions-IPSet.png");ShowMain();BundledFiles();if(buttons.Controls.OfType<TableLayoutPanel>().SelectMany(c=>c.Controls.OfType<GoldPicker>()).Count()!=2)throw new Exception("Template picker missing.");
+  CaptureOption(checkDir,"Actions-Templates.png");section=0;ShowMain();ServiceReport();if(buttons.Controls.OfType<Button>().Count()!=1||buttons.Controls.Count!=4)throw new Exception("Status needs one back action and three read-only rows.");buttons.Controls.OfType<Button>().Single().PerformClick();if(head.Text!=Parts[0])throw new Exception("Status back failed.");
+  section=2;ShowMain();if(buttons.Controls.OfType<SettingsSwitch>().Count()!=1)throw new Exception("Switch missing.");
+  section=3;ShowMain();TestSetup();if(buttons.Controls.OfType<TableLayoutPanel>().SelectMany(c=>c.Controls.OfType<GoldPicker>()).Count()!=2)throw new Exception("Tests picker missing.");
+  section=1;ShowMain();RenderPrompt("GameFilterChoice",""); if(mainMenu||nav[0].Enabled)throw new Exception("Submenu guard failed");
+  ShowMain();
+  if(!nav[0].Enabled)throw new Exception("Navigation did not resume");
+  using(var example=new SettingsSwitch{Text="Animation",Width=330,Height=91,ForceAnimationForPreview=true}){
+   buttons.Controls.Add(example);var h=example.Handle;
+   example.Checked=true;System.Threading.Thread.Sleep(82);Application.DoEvents();
+   if(example.KnobPosition<=0.01f||example.KnobPosition>=0.99f)throw new Exception("Switch should pass through the middle.");
+   System.Threading.Thread.Sleep(170);Application.DoEvents();
+   if(example.KnobPosition<0.99f)throw new Exception("Switch does not reach ON.");
+   example.Checked=false;System.Threading.Thread.Sleep(240);Application.DoEvents();
+   if(example.KnobPosition>0.01f)throw new Exception("Switch does not reach OFF.");
+   buttons.Controls.Remove(example);
+  }
+  File.WriteAllText(Path.Combine(checkDir,"layout.txt"),"Verified 4 categories by mouse-click handlers, navigation lock/unlock for submenus, card placement and screenshots.");
+  Hide();
+ }
+ [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+ static extern int DwmSetWindowAttribute(IntPtr h,int id,ref int value,int size);
+ protected override void OnHandleCreated(EventArgs e){
+  base.OnHandleCreated(e);int dark=1,rounded=2;
+  try { if(DwmSetWindowAttribute(Handle,20,ref dark,4)!=0)DwmSetWindowAttribute(Handle,19,ref dark,4); DwmSetWindowAttribute(Handle,33,ref rounded,4); }catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
+ }
+ void shelfProfile(string title,bool active){
+  if(currentProfile.Text!=title){currentProfile.Text=title;profileHint.SetToolTip(currentProfile,title);}
+  currentProfile.ForeColor=active?Accent:Muted;
+  currentProfile.AccessibleName="Активный профиль: "+title;
+ }
+ static string ProfileName(string raw){
+  string value=(raw??"").Trim().Trim('"');
+  try{value=Path.GetFileName(value);}catch(ArgumentException){}
+  if(value.EndsWith(".bat",StringComparison.OrdinalIgnoreCase))value=value.Substring(0,value.Length-4);
+  return value.Trim();
+ }
+ void RefreshProfile(){
+  try{
+   string strategy=""; bool registered;
+   using(var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\zapret")){
+    registered=key!=null;
+    if(registered)strategy=ProfileName(Convert.ToString(key.GetValue("zapret-discord-youtube","")));
+   }
+   if(registered)using(var svc=new System.ServiceProcess.ServiceController("zapret")){
+    var state=svc.Status;
+    if(state==System.ServiceProcess.ServiceControllerStatus.Running){shelfProfile(strategy.Length>0?strategy:"Имя не определено",true);return;}
+    if(state==System.ServiceProcess.ServiceControllerStatus.StartPending){shelfProfile("Служба запускается…",false);return;}
+    if(state==System.ServiceProcess.ServiceControllerStatus.StopPending){shelfProfile("Служба останавливается…",false);return;}
+   }
+   int count=Process.GetProcessesByName("winws").Length+Process.GetProcessesByName("winws2").Length;
+   shelfProfile(count>0?"Запущен вручную":"Не запущен",false);
+  }catch(Exception e){
+   if(e is InvalidOperationException||e is System.ComponentModel.Win32Exception||e is System.Security.SecurityException||e is UnauthorizedAccessException){shelfProfile("Статус недоступен",false);}
+   else throw;
+  }
+ }
+ static readonly string[] IpsetNames={"Выключен (none)","Все адреса (any)","Загруженный список (loaded)"};
+ void ReturnPage(string message){lastCheck=message;ShowMain();RefreshStatus();RefreshProfile();}
+ void Rights(){MessageBox.Show(this,"Открой Elegia Zapret с правами администратора. Это можно сделать в разделе «Служба».","Elegia Zapret");}
+ string State(string name){
+  try{using(var svc=new System.ServiceProcess.ServiceController(name)){
+   var v=svc.Status;
+   if(v==System.ServiceProcess.ServiceControllerStatus.Running)return "Запущена";
+   if(v==System.ServiceProcess.ServiceControllerStatus.Stopped)return "Остановлена";
+   if(v==System.ServiceProcess.ServiceControllerStatus.StartPending)return "Запускается";
+   if(v==System.ServiceProcess.ServiceControllerStatus.StopPending)return "Останавливается";
+   return v.ToString();
+  }}catch(InvalidOperationException e){var w=e.InnerException as System.ComponentModel.Win32Exception;return w!=null&&w.NativeErrorCode==1060?"Не установлена":"Недоступна";}
+  catch(System.ComponentModel.Win32Exception){return "Недоступна";}
+ }
+ void InfoRow(string label,string value){
+  var card=new Panel{BackColor=Bg,Height=62,Width=570,Margin=new Padding(5,0,9,6),Tag="full"};card.Paint+=(sender,e)=>{using(var pen=new Pen(Color.FromArgb(64,54,43)))e.Graphics.DrawLine(pen,20,card.Height-3,Math.Max(20,card.Width-20),card.Height-3);};
+  var a=new Label{Text=label,Location=new Point(20,12),Size=new Size(220,23),BackColor=Color.Transparent,ForeColor=Fg,Font=new Font("Segoe UI Semibold",11),AutoEllipsis=true};
+  var b=new Label{Text=value,Location=new Point(20,37),Size=new Size(490,22),BackColor=Color.Transparent,ForeColor=Muted,AutoEllipsis=true};
+  card.Controls.Add(a);card.Controls.Add(b);card.SizeChanged+=(s,e)=>b.Width=Math.Max(120,card.ClientSize.Width-42);
+  buttons.Controls.Add(card);buttons.SetFlowBreak(card,true);FitCards();
+ }
+ void OpenReport(){
+  if(String.IsNullOrEmpty(lastTestReport)||!File.Exists(lastTestReport))return;
+  try { Process.Start("notepad.exe","\""+lastTestReport+"\""); }catch(Exception e){lastCheck=e.Message;RefreshStatus();}
+ }
+ void Diagnose(){
+  string service=State("zapret"),divert=State("WinDivert"); string cfg=File.Exists(Path.Combine(dir,"bin","winws2.exe"))?"Движок найден":"Не найден winws2.exe";
+  lastDiagnostic="Zapret: "+service.ToLowerInvariant()+". WinDivert: "+divert.ToLowerInvariant()+". "+cfg+".";
+  ReturnPage("Диагностика завершена. Настройки не изменены.");
+ }
+ TableLayoutPanel PickerForm(){
+  var form=new TableLayoutPanel{ColumnCount=1,RowCount=0,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Width=560,MinimumSize=new Size(414,0),Margin=new Padding(3),Padding=new Padding(5,0,10,5),BackColor=Bg,Tag="full"};
+  form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+  buttons.Controls.Add(form);buttons.SetFlowBreak(form,true);FitCards();return form;
+ }
+ void FormRow(TableLayoutPanel form,Control c){
+  int row=form.RowCount++;form.RowStyles.Add(new RowStyle(SizeType.AutoSize)); c.Dock=DockStyle.Fill;form.Controls.Add(c,0,row);
+ }
+ GoldPicker Picker(TableLayoutPanel form,string title,IEnumerable<string> options,int selected){
+  var l=new Label{Text=title,ForeColor=Fg,BackColor=Bg,Height=25,Margin=new Padding(8,3,7,0),Font=new Font("Segoe UI Semibold",10.5f)};
+  FormRow(form,l);
+  var pick=new GoldPicker{AccessibleName=title};pick.Items.AddRange(options.Select(x=>(object)x).ToArray());
+  if(pick.Items.Count>0)pick.SelectedIndex=Math.Min(Math.Max(selected,0),pick.Items.Count-1);
+  FormRow(form,pick);FormRow(form,pick.OptionsPanel);return pick;
+ }
+ void FormButtons(TableLayoutPanel form,string apply,Action action,Action back){
+  var row=new FlowLayoutPanel{WrapContents=false,Height=59,Margin=new Padding(2,0,0,4),BackColor=Bg};
+  var b=new SoftButton{Text=apply,Width=171,Height=52,Font=new Font("Segoe UI Semibold",10.5f)};
+  var close=new SoftButton{Text="Назад",Width=108,Height=52,Font=new Font("Segoe UI Semibold",10.5f)};
+  b.Click+=(s,e)=>action();close.Click+=(s,e)=>back();row.Controls.Add(b);row.Controls.Add(close);FormRow(form,row);
+ }
+ void AddAutoSwitch(){
+  bool enabled=false;try{enabled=LocalActions.Auto(dir);}catch(IOException){}
+  var card=new SettingsSwitch{Text="Автопроверка обновлений",Checked=enabled,Height=91,Width=238,Margin=new Padding(0,0,9,10),AccessibleName="Автопроверка обновлений"};
+  card.CheckedChanged+=(s,e)=>{if(updating||!mainMenu)return;try{LocalActions.Auto(dir,card.Checked);lastCheck=card.Checked?"Автопроверка включена":"Автопроверка выключена";RefreshStatus();}
+   catch(Exception ex){lastCheck=ex.Message;ShowMain();RefreshStatus();}};
+  buttons.Controls.Add(card);FitCards();
+ }
+ void IpsetPicker(){
+  try{
+   int original=LocalActions.Mode(dir);buttons.Controls.Clear();head.Text="Фильтр IPSet";query.Text="Режим меняется только после сохранения.";
+   var form=PickerForm();var selected=Picker(form,"Режим IPSet",IpsetNames,original);
+   FormButtons(form,"Сохранить",()=>{
+    try{bool changed=LocalActions.PickMode(dir,selected.SelectedIndex);ReturnPage(changed?"Режим IPSet: "+IpsetNames[selected.SelectedIndex]+".":"Режим IPSet не изменился.");}
+    catch(Exception e){lastCheck=e.Message;RefreshStatus();}
+   },ShowMain);
+  }catch(Exception e){lastCheck=e.Message;RefreshStatus();}
+ }
+ async Task InlineWork(string pending,Func<string> action){
+  if(updating||!mainMenu)return;
+  updating=true;NavState();buttons.Enabled=false;lastCheck=pending;RefreshStatus();
+  try{lastCheck=await Task.Run(action);}
+  catch(Exception e){lastCheck=e.Message;MessageBox.Show(this,e.Message,"Elegia Zapret",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+  finally{updating=false;buttons.Enabled=true;ShowMain();RefreshStatus();RefreshProfile();}
+ }
+ void TestSetup(){
+  string[] names=StockTests.Names(dir);
+  if(names.Length==0){ReturnPage("Нет профилей для тестирования.");return;}
+  buttons.Controls.Clear();head.Text="Тесты профилей";query.Text="Выбери тип и профили. Тест временно запускает их из отдельной копии.";
+  var form=PickerForm();var type=Picker(form,"Тип теста",new[]{"Стандартный проверочный тест (HTTP и пинг)","Штатная проверка DPI"},0);
+  var mode=Picker(form,"Профили",new[]{"Все профили","Выбрать профили"},0);
+  var configs=new CheckedListBox{Height=154,CheckOnClick=true,BackColor=Color.FromArgb(43,38,31),ForeColor=Fg,BorderStyle=BorderStyle.FixedSingle,Visible=false,Margin=new Padding(8,0,13,13)};
+  configs.Items.AddRange(names.Cast<object>().ToArray());FormRow(form,configs);
+  mode.SelectedIndexChanged+=(s,e)=>{configs.Visible=mode.SelectedIndex==1;form.PerformLayout();};
+  FormButtons(form,"Запустить тест",async()=>{
+   if(!admin){Rights();return;}
+   int testType=type.SelectedIndex+1;
+   var selected=mode.SelectedIndex==0?new int[0]:configs.CheckedIndices.Cast<int>().Select(i=>i+1).ToArray();
+   if(mode.SelectedIndex==1&&selected.Length==0){lastCheck="Выбери хотя бы один профиль.";RefreshStatus();return;}
+   if(MessageBox.Show(this,"Тест на время запустит выбранные профили и может изменить IPSet в копии приложения. Службу или другой запущенный Zapret нужно заранее остановить. Запустить?","Штатные тесты",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+   ShowMain();
+   await InlineWork("Тесты запущены. Это может занять несколько минут…",()=>{
+    lastTestReport=StockTests.Run(dir,testType,selected,msg=>UI(()=>{lastCheck=msg;RefreshStatus();}));
+    return "Тесты завершены. Отчёт доступен в разделе «Инструменты».";
+   });
+  },ShowMain);
+ }
+ void BeginInlineBatch(int n){
+  inlineBatch=true;activeAction=n;outcome="";lastCheck="Выполняется: "+Names[n]+"…";RefreshStatus();Send(n.ToString());
+ }
+ void BatchValue(string s){if(proc!=null&&!proc.HasExited)proc.StandardInput.WriteLine(s);}
+
+ void UI(Action a) { if(closing||IsDisposed) return; try { BeginInvoke(a); } catch(InvalidOperationException){} }
+ void FitCards(){
+  int space=Math.Max(190,buttons.ClientSize.Width-23);
+  int width=space>=530?(space-24)/2:space-12;
+  foreach(Control c in buttons.Controls) {if(c is SoftButton || c is SettingsSwitch)c.Width=width; else if(Object.Equals(c.Tag,"full"))c.Width=space-12;}
+ }
+ void NavState(){
+  for(int i=0;i<nav.Count;i++){nav[i].Selected=i==section;nav[i].Enabled=mainMenu&&!updating;nav[i].Invalidate();}
+ }
+ void Add(string name,Action a,int w=238) { AddCard(name,"",a); }
+ void AddCard(string name,string detail,Action a,bool navigate=true){
+  var b=new SoftButton{Text=name,Detail=detail,Navigate=navigate,Radius=18,Height=detail.Length==0?54:91,Width=238,Font=new Font("Segoe UI Semibold",10.5f),Margin=new Padding(0,0,9,10)};
+  b.AccessibleName=name;b.AccessibleDescription=detail;b.Click+=(s,e)=>a();buttons.Controls.Add(b);FitCards();
+ }
+ void Say(string s) {
+  if(recent.Count>=45)recent.Dequeue();recent.Enqueue(s);
+  string v=s.Trim();
+  if(!mainMenu&&Regex.IsMatch(v,@"^(error\b|warning\b|failed\b|could not\b|no .+ were found\b)|\b(error|failed)\s*:",RegexOptions.IgnoreCase)) {
+   outcome="Zapret сообщил об ошибке: "+v;status.Text=outcome;
+  } else if(!mainMenu&&Regex.IsMatch(v,@"successfully|is already|enabled|disabled",RegexOptions.IgnoreCase)&&!Regex.IsMatch(v,@"^\d+\.",RegexOptions.IgnoreCase)) {
+   if(outcome.Length==0)outcome="Zapret завершил операцию";
+  }
+ }
+ void RefreshStatus() {
+  badge.Text="Zapret "+Engine.Version(dir)+"   ·   "+(admin?"Права администратора":"Обычный режим");
+  status.Text=lastCheck.Length==0?"Готово к работе":lastCheck;
+ }
+ void OpenEngine(){
+  try {
+   mainMenu=false;NavState();choices.Clear();types.Clear();buttons.Controls.Clear();
+   var p=Engine.Start(dir);proc=p;
+   p.OutputDataReceived+=(s,e)=>{if(e.Data!=null) UI(()=>{if(proc==p) Line(e.Data);});};
+   p.ErrorDataReceived+=(s,e)=>{if(e.Data!=null) UI(()=>{if(proc==p) Say(e.Data);});};
+   p.Exited+=(s,e)=>UI(()=>{if(proc==p&&!updating){buttons.Controls.Clear();query.Text="Меню завершилось";Add("Открыть меню снова",OpenEngine);}});
+   p.Start();p.StandardInput.AutoFlush=true;p.BeginOutputReadLine();p.BeginErrorReadLine();
+  } catch(Exception e) {query.Text="Не удалось открыть меню";Say(e.Message);}
+ }
+ void StopEngine(){
+  var p=proc;proc=null;if(p==null)return;
+  try { if(!p.HasExited) { if(mainMenu) {p.StandardInput.WriteLine("0");p.WaitForExit(1500);} if(!p.HasExited) p.Kill(); } } catch{}
+  p.Dispose();
+ }
+ void Line(string line){
+  if(line==Engine.Mark+"CLEAR") {choices.Clear();types.Clear();captureFiles=false;return;}
+  if(line==Engine.Mark+"FAKEFILES"){types.Clear();types.AddRange(choices);choices.Clear();captureFiles=true;return;}
+  if(line==Engine.Mark+"PAUSE"&&inlineBatch){BatchValue("1");return;}
+  if(line==Engine.Mark+"PAUSE") {buttons.Controls.Clear();choices.Clear();query.Text=outcome.Length==0?"Действие завершилось":outcome;Add("Вернуться",()=>Send("1"));return;}
+  if(line.StartsWith(Engine.Mark+"ASK:")) {
+   string s=line.Substring((Engine.Mark+"ASK:").Length);int i=s.IndexOf(':');
+   if(i>=0) RenderPrompt(s.Substring(0,i),s.Substring(i+1));
+   return;
+  }
+  var m=Regex.Match(line,@"^\s*(\d{1,4})\.\s+(.+)$");
+  if(m.Success) choices.Add(new Pick(m.Groups[1].Value,m.Groups[2].Value.Trim()));
+  if(line.Trim().Length>0) Say(line);
+ }
+ static readonly string[] Names={"Выход","Установить / переустановить службу","Удалить службы","Статус службы","Игровой фильтр","Фильтр IPSet","Автопроверка обновлений","YouTube WS","Заменить активные шаблоны","Обновить список IPSet","Обновить файл Hosts","Проверить обновления","Диагностика","Запустить тесты"};
+ void RenderPrompt(string key,string prompt){
+  if(inlineBatch&&key=="CHOICE"){
+   string msg=prompt.IndexOf("Discord",StringComparison.OrdinalIgnoreCase)>=0?"Очистить кэш Discord?":"Остановить и удалить конфликтующие службы?";
+   BatchValue(MessageBox.Show(this,msg,"Штатная диагностика",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes?"Y":"N");return;
+  }
+  if(inlineBatch&&key=="menu_choice"){
+   inlineBatch=false;buttons.Enabled=true;lastCheck=outcome.Length==0?"Штатное действие завершилось. Текущее состояние можно проверить в «Статусе».":outcome;RefreshStatus();RefreshProfile();
+  }
+  query.Text=prompt;buttons.Controls.Clear();mainMenu=key=="menu_choice";NavState();
+  if(!mainMenu){head.Text=activeAction>=0&&activeAction<Names.Length?Names[activeAction]:Parts[section];
+   if(key=="choice")query.Text="Выбери профиль для службы";
+   if(key=="GameFilterChoice")query.Text="Выбери режим или настрой диапазоны портов";
+   if(key=="YoutubeWSChoice")query.Text="Выбери режим YouTube WS";
+   if(key=="CHOICE")query.Text=prompt.IndexOf("Discord",StringComparison.OrdinalIgnoreCase)>=0?"Очистить кэш Discord?":"Остановить и удалить конфликтующие службы?";
+  }
+  if(mainMenu) {
+   menuPicks=choices.GroupBy(p=>p.Id).Select(g=>g.Last()).ToArray(); ShowMain();
+  } else if(key=="choice"){
+   var profiles=choices.Where(x=>x.Id!="0").GroupBy(x=>x.Id).Select(x=>x.Last()).ToArray();
+   if(profiles.Length==0){query.Text="Не удалось прочитать список профилей.";Add("Назад",()=>Send("0"));}
+   else{
+    var form=PickerForm();var select=Picker(form,"Профиль Zapret",profiles.Select(x=>x.Caption),0);
+    FormButtons(form,"Применить",()=>{inlineBatch=true;lastCheck="Установка службы…";RefreshStatus();Send(profiles[select.SelectedIndex].Id);},()=>Send("0"));
+   }
+  } else if(key=="CHOICE") {Add("Нет",()=>Send("N"),126);Add("Да",()=>Send("Y"),126);}
+  else if(key=="GameFilterRangeInput"){
+   query.Text="Порты: например, 1024-65535 или 443, 8443";
+   var field=new TextBox{Width=281,Margin=new Padding(8,12,5,0)};buttons.Controls.Add(field);
+   Add("Применить",()=>{var val=field.Text.Trim();if(Regex.IsMatch(val,@"^[0-9, \-]{1,250}$")) Send(val);else MessageBox.Show(this,"Только цифры, запятые и дефисы.");},130);
+   Add("Назад",()=>Send(""),112);
+  } else if(key=="replace_choice"&&captureFiles) {
+   query.Text="Выбери тип и файл из штатного списка";
+   var a=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=220};var b=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=320};
+   var t=types.Where(x=>x.Id!="0").ToArray();var f=choices.Where(x=>x.Id!="0").ToArray();
+   foreach(var x in t)a.Items.Add(x.Caption);foreach(var x in f)b.Items.Add(x.Caption);
+   if(a.Items.Count>0)a.SelectedIndex=0;if(b.Items.Count>0)b.SelectedIndex=0;
+   buttons.Controls.Add(a);buttons.Controls.Add(b);
+   Add("Применить",()=>{if(a.SelectedIndex>=0&&b.SelectedIndex>=0)Send(t[a.SelectedIndex].Id+" "+f[b.SelectedIndex].Id);},128);
+   Add("Назад",()=>Send("0"),100);
+  } else {
+   foreach(var x in choices.ToArray()){var id=x.Id;Add(LocalChoice(x.Caption),()=>Send(id));}
+   if(choices.Count==0) Add("Назад",()=>Send("0"),115);
+  }
+  choices.Clear();types.Clear();captureFiles=false;
+ }
+ static string LocalChoice(string choice){
+  string clean=choice.Trim(); bool on=clean.StartsWith("*"); if(on)clean=clean.Substring(1).Trim();
+  if(clean.StartsWith("Back",StringComparison.OrdinalIgnoreCase))clean="Назад";
+  else if(clean.Equals("Disable",StringComparison.OrdinalIgnoreCase))clean="Выключить";
+  else if(clean.Equals("TCP and UDP",StringComparison.OrdinalIgnoreCase))clean="TCP и UDP";
+  else if(clean.StartsWith("Change TCP and UDP",StringComparison.OrdinalIgnoreCase))clean="Изменить диапазоны TCP и UDP";
+  else if(clean.StartsWith("Change TCP port range",StringComparison.OrdinalIgnoreCase))clean=clean.Replace("Change TCP port range","Изменить порты TCP").Replace("current:","сейчас:");
+  else if(clean.StartsWith("Change UDP port range",StringComparison.OrdinalIgnoreCase))clean=clean.Replace("Change UDP port range","Изменить порты UDP").Replace("current:","сейчас:");
+  return on?"✓  "+clean:clean;
+ }
+ void ShowMain(){
+  buttons.SuspendLayout();buttons.Controls.Clear();mainMenu=true;activeAction=-1;NavState();head.Text=Parts[section];query.Text=Descs[section];
+  var groups=new[]{new[]{3,1,2},new[]{4,5,7,8},new[]{11,6,9,10},new[]{12,13}};
+  foreach(int n in groups[section]){
+   var x=menuPicks.FirstOrDefault(p=>p.Id==n.ToString());
+   if(x==null)continue; if(n==6){AddAutoSwitch();continue;} string title=Names[n];string detail=ActionDescriptions[n];
+   if(n==3){title="Статус";detail="Служба, драйвер и запущенные процессы";}
+   if(n==1)title=x.Caption.IndexOf("Reinstall",StringComparison.OrdinalIgnoreCase)>=0?"Переустановить службу":"Установить службу";
+   var val=Regex.Match(x.Caption,@"\[(.*?)\]$");
+   if(n==5){try{detail=IpsetNames[LocalActions.Mode(dir)];}catch(Exception){detail="Режим недоступен";}}
+   if(val.Success&&n!=5){string flag=val.Groups[1].Value.Replace("disabled","выкл.").Replace("enabled","вкл.").Replace("none","нет");detail+=" · "+flag;}
+   if(n==11){detail="Релизы и версии на GitHub";if(offered!=null)title="Обновить до "+offered.Version;}
+   int action=n; AddCard(title,detail,()=>MainAction(action),n==1||n==3||n==4||n==5||n==7||n==8||n==13);
+  }
+  if(section==3&&lastDiagnostic.Length>0){InfoRow("Результат диагностики",lastDiagnostic);AddCard("Штатная диагностика с исправлением","Отдельное действие, может затронуть службы",RepairDiagnostics);}
+  if(section==3&&File.Exists(lastTestReport))AddCard("Открыть отчёт тестов","Отчёт, сохранённый штатным тестом",OpenReport);
+  if(section==0&&!admin)AddCard("Открыть как администратор","Понадобится для управления службами",Raise);
+  buttons.ResumeLayout();FitCards();
+ }
+ void ServiceReport(){
+  head.Text="Состояние службы";query.Text="Текущее состояние Windows.";buttons.Controls.Clear();
+  InfoRow("Служба Zapret",State("zapret"));
+  InfoRow("Драйвер WinDivert",State("WinDivert"));
+  int n=Process.GetProcessesByName("winws").Length+Process.GetProcessesByName("winws2").Length;
+  InfoRow("Процессы Zapret",n==0?"Не запущены":"Запущено: "+n);
+  Add("←  Назад к службе",ShowMain);
+ }
+ void BundledFiles(){
+  try{
+   string bin=Path.Combine(dir,"bin");
+   var available=Directory.GetFiles(bin,"*.bin").Where(x=>!Path.GetFileName(x).StartsWith("ACTIVE_",StringComparison.OrdinalIgnoreCase)).OrderBy(x=>x,StringComparer.OrdinalIgnoreCase).ToArray();
+   if(available.Length==0){ReturnPage("В копии Zapret нет файлов для выбора.");return;}
+   buttons.Controls.Clear();head.Text="Активные шаблоны";query.Text="Выбери назначение и файл. Пока не нажмёшь «Применить», ничего не меняется.";
+   var form=PickerForm();
+   var type=Picker(form,"Где использовать",new[]{"Discord UDP","Игровой фильтр UDP"},0);
+   var file=Picker(form,"Файл шаблона",available.Select(Path.GetFileName),0);
+   FormButtons(form,"Применить",()=>{
+    if(file.SelectedIndex<0)return;
+    try{
+     var dest=Path.Combine(bin,type.SelectedIndex==0?"ACTIVE_DISCORD_UDP.bin":"ACTIVE_GAME_UDP.bin");
+     var from=available[file.SelectedIndex];
+     if((File.GetAttributes(from)&FileAttributes.ReparsePoint)!=0)throw new IOException("Символьные ссылки не поддерживаются.");
+     LocalActions.Put(dest,File.ReadAllBytes(from));ReturnPage("Активный шаблон: "+Path.GetFileName(from)+".");
+    }catch(Exception e){lastCheck=e.Message;RefreshStatus();}
+   },ShowMain);
+  }catch(Exception e){lastCheck=e.Message;RefreshStatus();}
+ }
+ void Send(string value) {
+  try {
+   if(!Regex.IsMatch(value,@"^(?:[0-9, \-]{0,250}|[YN])$"))throw new InvalidOperationException("Недопустимый ввод.");
+   if(proc==null||proc.HasExited)throw new IOException("Сначала открой меню заново.");
+   mainMenu=false;NavState();if(inlineBatch)buttons.Enabled=false;else buttons.Controls.Clear();query.Text="Выполняется…";proc.StandardInput.WriteLine(value);
+  }catch(Exception e){Say(e.Message);}
+ }
+ bool OtherService(){
+  using(var k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\zapret")) {
+   if(k==null)return false; string cmd=Convert.ToString(k.GetValue("ImagePath",""));
+   return cmd.IndexOf(dir.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase)<0;
+  }
+ }
+ void RepairDiagnostics(){
+  if(!admin){Rights();return;}
+  if(OtherService()){ReturnPage("Запущена служба из другой папки. Приложение не будет её трогать.");return;}
+  if(MessageBox.Show(this,"Штатная диагностика может остановить и удалить конфликтующие службы. Очистка кэша будет предложена отдельно. Продолжить?","Диагностика",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+  BeginInlineBatch(12);
+ }
+ async void MainAction(int n){
+  if(updating)return;
+  if(n==0){Close();return;}
+  if(n==3){ServiceReport();return;}
+  if(n==5){IpsetPicker();return;}
+  if(n==8){BundledFiles();return;}
+  if(n==9){await InlineWork("Скачиваю список IPSet…",()=> "Список IPSet обновлён. Записей: "+LocalActions.UpdateIpset(dir)+". Активен режим загруженного списка.");return;}
+  if(n==10){
+   if(!admin){Rights();return;}
+   if(MessageBox.Show(this,"Обновить только блок Elegia Zapret в системном hosts? Твои записи останутся на месте. Перед заменой сохранится резервная копия.","Обновление hosts",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+   await InlineWork("Проверяю записи hosts…",()=>LocalActions.UpdateHosts(home));return;
+  }
+  if(n==11){if(offered!=null)await Install();else await Check(true);return;}
+  if(n==12){Diagnose();return;}
+  if(n==13){TestSetup();return;}
+  if(n==1||n==2){
+   if(OtherService()){MessageBox.Show(this,"Обнаружена служба из другой папки. Приложение не будет её трогать.","Elegia Zapret");return;}
+   if(!admin){Rights();return;}
+   if(n==2){
+    if(MessageBox.Show(this,"Удалить службу? Штатный пункт также может остановить WinDivert и процессы Zapret.","Удаление службы",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes)BeginInlineBatch(2);
+    return;
+   }
+  }
+  activeAction=n;outcome="";head.Text=Names[n];Send(n.ToString());
+ }
+ void Raise(){
+  if(updating||!mainMenu) { MessageBox.Show(this,"Дождись главного меню.");return;}
+  try { var i=new ProcessStartInfo(Application.ExecutablePath);i.UseShellExecute=true;i.Verb="runas";Process.Start(i);Close(); }catch(System.ComponentModel.Win32Exception){Say("Запрос прав отменён или недоступен.");}
+ }
+ async Task Check(bool manual){
+  if(!check.Enabled||updating)return;check.Enabled=false;lastCheck="Запрос GitHub…";RefreshStatus();
+  try{
+   var r=await Task.Run(()=>Updater.Latest());if(closing)return;
+   if(new Version(r.Version)>new Version(Engine.Version(dir))) {offered=r;check.Text="Обновить до "+r.Version;lastCheck="Доступно обновление "+r.Version;
+    if(manual||noticed!=r.Version){noticed=r.Version;if(MessageBox.Show(this,"Доступен Zapret "+r.Version+". Обновить отдельную копию?","Обновление Zapret",MessageBoxButtons.YesNo,MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)==DialogResult.Yes) { check.Enabled=true; await Install(); }}}
+   else {offered=null;check.Text="Проверить обновления";lastCheck="Установлена актуальная версия";}
+  }catch(Exception e){lastCheck="Не удалось проверить GitHub";Say(e.Message);if(manual&&!closing)MessageBox.Show(this,e.Message,"GitHub");}
+  finally{if(!closing){check.Enabled=true;RefreshStatus();if(mainMenu&&section==2)ShowMain();}}
+ }
+ async Task Install(){
+  if(updating||offered==null)return;
+  if(!mainMenu){MessageBox.Show(this,"Вернись в главное меню перед обновлением.");return;}
+  if(Process.GetProcessesByName("winws").Length+Process.GetProcessesByName("winws2").Length>0){
+   MessageBox.Show(this,"Сначала останови работающий Zapret. Обновление не будет менять файлы, пока его процессы запущены.");return;
+  }
+  updating=true;NavState();check.Enabled=false;elevate.Enabled=false;buttons.Enabled=false;StopEngine();
+  lastCheck="Скачивание и проверка…";RefreshStatus();
+  try{var r=offered;await Task.Run(()=>Updater.Install(home,r));offered=null;check.Text="Проверить обновления";lastCheck="Обновлено до "+r.Version;Say("Обновление установлено. Предыдущая копия сохранена в папке backups.");}
+  catch(Exception e){lastCheck="Обновление не установлено";Say(e.Message);MessageBox.Show(this,e.Message,"Обновление Zapret");}
+  finally{updating=false;buttons.Enabled=true;check.Enabled=true;elevate.Enabled=!admin;OpenEngine();RefreshStatus();}
+ }
+}
+
+sealed class Release {public string Version,Name,Url,Digest;public long Size;}
+static class Updater {
+ const string Api="https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/latest";
+ const string Official="https://github.com/Flowseal/zapret-discord-youtube/releases/download/";
+ static HttpWebRequest Request(string url){ServicePointManager.SecurityProtocol=(SecurityProtocolType)3072;var q=(HttpWebRequest)WebRequest.Create(url);q.UserAgent="Zapret-GUI-Windows/1.0";q.Timeout=18000;q.ReadWriteTimeout=25000;return q;}
+ static string Str(Dictionary<string,object> d,string k){return d.ContainsKey(k)?Convert.ToString(d[k]):"";}
+ public static Release Latest(){
+  Dictionary<string,object> all;
+  using(var r=Request(Api).GetResponse())using(var sr=new StreamReader(r.GetResponseStream()))all=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(sr.ReadToEnd());
+  string tag=Str(all,"tag_name");string v=tag.TrimStart('v','V');Version version;
+  if(!System.Version.TryParse(v,out version)||!Regex.IsMatch(tag,@"^v?\d+(?:\.\d+){1,3}$",RegexOptions.IgnoreCase))throw new InvalidDataException("Не распознана версия стабильного релиза GitHub.");
+  if(!all.ContainsKey("assets"))throw new InvalidDataException("GitHub не вернул файлы релиза.");
+  foreach(var obj in (System.Collections.IEnumerable)all["assets"]){
+   var d=obj as Dictionary<string,object>;if(d==null) continue;
+   string n=Str(d,"name"), u=Str(d,"browser_download_url"), h=Str(d,"digest");long len;
+   if(!Regex.IsMatch(n,@"^zapret-discord-youtube[._A-Za-z0-9-]*\.zip$",RegexOptions.IgnoreCase) || !u.Equals(Official+tag+"/"+n,StringComparison.Ordinal)
+    || !Int64.TryParse(Str(d,"size"),out len)||len<=0||len>250*1024*1024)continue;
+   if(!Regex.IsMatch(h,@"^sha256:[a-f0-9]{64}$",RegexOptions.IgnoreCase))throw new InvalidDataException("GitHub не указал SHA-256 для ZIP. Автоустановка отменена.");
+   return new Release{Version=v,Name=n,Url=u,Digest=h.Substring(7),Size=len};
+  }
+  throw new InvalidDataException("В официальном релизе нет подходящего ZIP-пакета.");
+ }
+ static void Safe(string root,string full){
+  if(!Path.GetFullPath(full).StartsWith(Path.GetFullPath(root).TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))throw new IOException("Путь выходит за пределы папки приложения.");
+ }
+ static void Ordinary(string full){if((Directory.Exists(full)||File.Exists(full))&&(File.GetAttributes(full)&FileAttributes.ReparsePoint)!=0)throw new IOException("Нельзя обновлять через ссылку или junction: "+full);}
+ static void Extract(string archive,string dir){
+  int count=0;long sum=0;
+  using(var zip=ZipFile.OpenRead(archive))foreach(var e in zip.Entries){
+   if(++count>10000||e.Length<0||e.Length>256L*1024*1024||(sum+=e.Length)>700L*1024*1024)throw new IOException("Архив слишком большой.");
+   string rel=e.FullName.Replace('/','\\');if(rel.Contains(":")||Path.IsPathRooted(rel)||rel.Split('\\').Any(x=>x==".."||x=="."||x.EndsWith(" ")||x.EndsWith(".")))throw new IOException("Небезопасный путь в ZIP.");
+   string dst=Path.GetFullPath(Path.Combine(dir,rel));Safe(dir,dst);
+   if(e.Name.Length==0){Directory.CreateDirectory(dst);continue;}
+   Directory.CreateDirectory(Path.GetDirectoryName(dst));
+   using(var input=e.Open())using(var dest=new FileStream(dst,FileMode.CreateNew,FileAccess.Write))input.CopyTo(dest);
+  }
+ }
+ static readonly string[] Flags={"game_filter.enabled","check_updates.enabled","youtube_ws.enabled"};
+ public static void Install(string home,Release r){
+  string engine=Path.Combine(home,"engine"), backups=Path.Combine(home,"backups"), stage=Path.Combine(home,"update-"+Guid.NewGuid().ToString("N"));
+  string extract=Path.Combine(stage,"extract"), archive=Path.Combine(stage,r.Name);
+  foreach(string p in new[]{engine,backups,stage}) {Safe(home,p);Ordinary(p);}
+  Directory.CreateDirectory(extract);Directory.CreateDirectory(backups);
+  using(var response=(HttpWebResponse)Request(r.Url).GetResponse()){
+   if(response.ResponseUri.Scheme!="https")throw new IOException("GitHub не вернул HTTPS-архив.");
+   using(var data=response.GetResponseStream())using(var file=new FileStream(archive,FileMode.CreateNew,FileAccess.Write)){
+    var buf=new byte[65536];int nr;long total=0;while((nr=data.Read(buf,0,buf.Length))>0){total+=nr;if(total>r.Size)throw new IOException("Размер ZIP отличается от GitHub.");file.Write(buf,0,nr);}
+    if(total!=r.Size)throw new IOException("ZIP скачан не полностью.");
+   }
+  }
+  string hash;using(var file=File.OpenRead(archive))using(var sha=SHA256.Create())hash=BitConverter.ToString(sha.ComputeHash(file)).Replace("-","");
+  if(!hash.Equals(r.Digest,StringComparison.OrdinalIgnoreCase)) throw new IOException("SHA-256 архива не совпадает. Текущая версия не изменена.");
+  Extract(archive,extract);
+  var candidates=Directory.GetFiles(extract,"service.bat",SearchOption.AllDirectories);
+  if(candidates.Length!=1)throw new InvalidDataException("Не удалось однозначно определить папку Zapret.");
+  var fresh=Path.GetDirectoryName(candidates[0]);Safe(stage,fresh);
+  if(Engine.Version(fresh)!=r.Version||!Directory.Exists(Path.Combine(fresh,"bin"))||!Directory.Exists(Path.Combine(fresh,"lists"))||!Directory.Exists(Path.Combine(fresh,"utils")))throw new InvalidDataException("Содержимое ZIP не соответствует релизу.");
+  Engine.Build(fresh);
+  var oldLists=Path.Combine(engine,"lists");Ordinary(oldLists);Ordinary(Path.Combine(engine,"utils"));
+  foreach(var file in Directory.GetFiles(oldLists,"*-user.txt")){Ordinary(file);File.Copy(file,Path.Combine(fresh,"lists",Path.GetFileName(file)),true);}
+  foreach(var name in Flags){string a=Path.Combine(engine,"utils",name), b=Path.Combine(fresh,"utils",name);Ordinary(a);if(File.Exists(a))File.Copy(a,b,true);else if(File.Exists(b))File.Delete(b);}
+  foreach(var name in new[]{"ACTIVE_DISCORD_UDP.bin","ACTIVE_GAME_UDP.bin"}){
+   string a=Path.Combine(engine,"bin",name),b=Path.Combine(fresh,"bin",name);Ordinary(a);
+   if(File.Exists(a)&&File.Exists(b))File.Copy(a,b,true);
+  }
+  string backup=Path.Combine(backups,Engine.Version(engine)+"-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,5));Safe(backups,backup);
+  if(Process.GetProcessesByName("winws").Length+Process.GetProcessesByName("winws2").Length>0)throw new IOException("Zapret запустился во время скачивания. Текущая версия не изменена.");
+  Directory.Move(engine,backup);
+  try { Directory.Move(fresh,engine); } catch { Directory.Move(backup,engine); throw; }
+  try{Safe(home,stage);Directory.Delete(stage,true);}catch{}
+ }
+}
+
+
+
+
+
+
+
+
+
+static class LocalActions {
+ const string Sentinel="203.0.113.113/32";
+ const string Raw="https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/refs/heads/main/.service/";
+ const string Begin="# BEGIN ELEGIA ZAPRET MANAGED HOSTS", End="# END ELEGIA ZAPRET MANAGED HOSTS";
+ public static string IpPath(string dir){return Path.Combine(dir,"lists","ipset-all.txt");}
+ public static string FlagPath(string dir){return Path.Combine(dir,"utils","check_updates.enabled");}
+ static void Ordinary(string path){
+  if((Directory.Exists(path)||File.Exists(path))&&(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
+   throw new IOException("Ссылки на другие папки не поддерживаются.");
+ }
+ public static void Put(string target,byte[] content,string backup=null){
+  string directory=Path.GetDirectoryName(target);
+  Ordinary(directory);Ordinary(target);if(backup!=null){Ordinary(Path.GetDirectoryName(backup));Ordinary(backup);}
+  var temp=Path.Combine(directory,".elegia-"+Guid.NewGuid().ToString("N")+".tmp");
+  try{
+   using(var f=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){f.Write(content,0,content.Length);f.Flush(true);}
+   if(File.Exists(target))File.Replace(temp,target,backup);else File.Move(temp,target);
+  }finally{if(File.Exists(temp))File.Delete(temp);}
+ }
+ public static bool Auto(string dir){string path=FlagPath(dir);Ordinary(Path.GetDirectoryName(path));Ordinary(path);return File.Exists(path);}
+ public static void Auto(string dir,bool enabled){
+  var p=FlagPath(dir);Ordinary(Path.GetDirectoryName(p));Ordinary(p);
+  if(enabled){if(!File.Exists(p))Put(p,Encoding.ASCII.GetBytes("ENABLED\r\n"));}
+  else if(File.Exists(p))File.Delete(p);
+ }
+ static int ContentMode(string raw){
+  if(String.IsNullOrWhiteSpace(raw))return 1;
+  if(raw.IndexOf(Sentinel,StringComparison.Ordinal)>=0)return 0;
+  return 2;
+ }
+ public static int Mode(string dir){
+  var p=IpPath(dir);Ordinary(Path.GetDirectoryName(p));Ordinary(p);
+  return File.Exists(p)?ContentMode(File.ReadAllText(p)):0;
+ }
+ public static bool PickMode(string dir,int mode){
+  if(mode<0||mode>2)throw new ArgumentOutOfRangeException("mode");
+  int old=Mode(dir);if(mode==old)return false;
+  string target=IpPath(dir), backup=target+".backup";Ordinary(backup);
+  if(mode==2){
+   if(!File.Exists(backup)||ContentMode(File.ReadAllText(backup))!=2)throw new IOException("Сохранённого списка нет. Сначала обнови список IPSet.");
+   Put(target,File.ReadAllBytes(backup));return true;
+  }
+  if(old==2)Put(backup,File.ReadAllBytes(target));
+  Put(target,mode==0?Encoding.ASCII.GetBytes(Sentinel+"\r\n"):new byte[0]);return true;
+ }
+ public static string Download(string name,int max){
+  if(name!="ipset-service.txt"&&name!="hosts")throw new ArgumentException("Неизвестный файл.");
+  ServicePointManager.SecurityProtocol=(SecurityProtocolType)3072;
+  var q=(HttpWebRequest)WebRequest.Create(Raw+name);q.UserAgent="Elegia-Zapret/1.1";q.Timeout=18000;q.ReadWriteTimeout=20000;q.AllowAutoRedirect=false;
+  using(var r=(HttpWebResponse)q.GetResponse())using(var stream=r.GetResponseStream())using(var data=new MemoryStream()){
+   if(r.StatusCode!=HttpStatusCode.OK)throw new IOException("GitHub вернул ошибку "+(int)r.StatusCode+".");
+   var buf=new byte[16384];int n;while((n=stream.Read(buf,0,buf.Length))>0){if(data.Length+n>max)throw new IOException("Файл превысил ожидаемый размер.");data.Write(buf,0,n);}
+   return new UTF8Encoding(false,true).GetString(data.ToArray()).TrimStart('\uFEFF');
+  }
+ }
+ public static int ValidateIpList(string text){
+  int count=0;foreach(string line in Regex.Split(text,@"\r?\n")){
+   string s=line.Split('#')[0].Trim();if(s.Length==0)continue;
+   string[] p=s.Split('/');IPAddress a;int prefix;
+   if(p.Length>2||!IPAddress.TryParse(p[0],out a)||p[0].IndexOfAny(new[]{'.',':'})<0||(p.Length==2&&(!Int32.TryParse(p[1],out prefix)||prefix<0||prefix>a.GetAddressBytes().Length*8)))throw new InvalidDataException("Список IPSet содержит некорректную строку.");
+   count++;
+  }
+  if(count==0||ContentMode(text)!=2)throw new InvalidDataException("Получен пустой или неполный список IPSet.");
+  return count;
+ }
+ public static int UpdateIpset(string dir){
+  string list=Download("ipset-service.txt",16*1024*1024);int count=ValidateIpList(list);
+  string target=IpPath(dir),backup=target+".backup";int old=Mode(dir);Ordinary(backup);
+  if(old==2&&File.Exists(target))Put(backup,File.ReadAllBytes(target));
+  Put(target,new UTF8Encoding(false).GetBytes(list));
+  return count;
+ }
+ static Dictionary<string,List<IPAddress>> HostMap(string text,bool strict){
+  var dict=new Dictionary<string,List<IPAddress>>(StringComparer.OrdinalIgnoreCase);
+  foreach(string line in Regex.Split(text,@"\r?\n")){
+   string item=line.Split('#')[0].Trim();if(item.Length==0)continue;
+   string[] tokens=Regex.Split(item,@"\s+");IPAddress ip;
+   if(tokens.Length<2||!IPAddress.TryParse(tokens[0],out ip)){if(strict)throw new InvalidDataException("Файл GitHub содержит некорректную запись hosts.");continue;}
+   for(int i=1;i<tokens.Length;i++){
+    string name=tokens[i].TrimEnd('.');
+    if(!Regex.IsMatch(name,@"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")){if(strict)throw new InvalidDataException("Некорректное имя в файле GitHub.");continue;}
+    List<IPAddress> values;if(!dict.TryGetValue(name,out values)){values=new List<IPAddress>();dict[name]=values;}if(!values.Contains(ip))values.Add(ip);
+   }
+  }
+  if(strict&&dict.Count==0)throw new InvalidDataException("GitHub не вернул ни одной записи hosts.");
+  return dict;
+ }
+ public static string MergeHosts(string current,string official,out int added,out int skipped){
+  string nl=current.Contains("\r\n")?"\r\n":"\n";
+  var entries=HostMap(official,true);
+  int starts=Regex.Matches(current,@"(?m)^"+Regex.Escape(Begin)+@"\r?$").Count;
+  int ends=Regex.Matches(current,@"(?m)^"+Regex.Escape(End)+@"\r?$").Count;
+  if(starts!=ends||starts>1)throw new InvalidDataException("Существующий блок Elegia Zapret повреждён. Файл не изменён.");
+  string clean=current;
+  if(starts==1){
+   var block=new Regex(@"(?ms)^"+Regex.Escape(Begin)+@"\r?\n.*?^"+Regex.Escape(End)+@"(?:\r?\n|$)");
+   if(!block.IsMatch(current))throw new InvalidDataException("Не удалось прочитать предыдущий блок. Файл не изменён.");
+   clean=block.Replace(current,"",1);
+  }
+  var existing=HostMap(clean,false);
+  added=0;skipped=0;var rows=new List<string>();
+  foreach(var entry in entries.OrderBy(x=>x.Key,StringComparer.OrdinalIgnoreCase)){
+   if(existing.ContainsKey(entry.Key)){if(existing[entry.Key].Any(ip=>!entry.Value.Contains(ip)))skipped++;continue;}
+   foreach(var ip in entry.Value){rows.Add(ip+" "+entry.Key);added++;}
+  }
+  if(rows.Count==0)return clean;
+  if(clean.Length>0&&!clean.EndsWith("\n",StringComparison.Ordinal))clean+=nl;
+  return clean+Begin+nl+String.Join(nl,rows)+nl+End+nl;
+ }
+ public static string UpdateHosts(string home){
+  string hosts=Path.Combine(Environment.SystemDirectory,"drivers","etc","hosts");
+  Ordinary(hosts);var bytes=File.ReadAllBytes(hosts);string previous;Encoding encoding;int bom=0;
+  if(bytes.Length>=3&&bytes[0]==239&&bytes[1]==187&&bytes[2]==191){encoding=new UTF8Encoding(true,true);bom=3;}
+  else if(bytes.Length>=2&&bytes[0]==255&&bytes[1]==254){encoding=new UnicodeEncoding(false,true,true);bom=2;}
+  else if(bytes.Length>=2&&bytes[0]==254&&bytes[1]==255){encoding=new UnicodeEncoding(true,true,true);bom=2;}
+  else {encoding=new UTF8Encoding(false,true);}
+  try{previous=encoding.GetString(bytes,bom,bytes.Length-bom);}catch(DecoderFallbackException){encoding=Encoding.Default;bom=0;previous=encoding.GetString(bytes);}
+  int count,skipped;string next=MergeHosts(previous,Download("hosts",2*1024*1024),out count,out skipped);
+  string note=skipped>0?" Конфликты сохранены как есть: "+skipped+".":"";
+  if(next==previous)return "Hosts уже актуален."+note;
+  var backupDir=Path.Combine(home,"backups");Ordinary(backupDir);Directory.CreateDirectory(backupDir);
+  string backup=Path.Combine(backupDir,"hosts-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,5)+".bak");
+  var payload=encoding.GetBytes(next);if(bom>0)payload=encoding.GetPreamble().Concat(payload).ToArray();
+  if(!File.ReadAllBytes(hosts).SequenceEqual(bytes))throw new IOException("Файл hosts изменился во время проверки. Повтори действие.");
+  Put(hosts,payload,backup);return "Hosts обновлён. Записей в блоке: "+count+". Резервная копия сохранена."+note;
+ }
+ public static void Verify(string home){
+  string dir=Path.Combine(home,"Проверка","settings-fixture-"+Guid.NewGuid().ToString("N"));
+  Directory.CreateDirectory(Path.Combine(dir,"lists"));Directory.CreateDirectory(Path.Combine(dir,"utils"));
+  Put(IpPath(dir),Encoding.ASCII.GetBytes("192.0.2.0/28\r\n"));
+  if(Mode(dir)!=2||!PickMode(dir,0)||Mode(dir)!=0||!PickMode(dir,1)||Mode(dir)!=1||!PickMode(dir,2)||Mode(dir)!=2)throw new Exception("IPSet mode fixture failed.");
+  if(ValidateIpList("192.0.2.0/28\r\n2001:db8::/32")!=2)throw new Exception("IPSet validation failed.");
+  Auto(dir,true);if(!Auto(dir))throw new Exception("Switch ON did not persist.");
+  Auto(dir,false);if(Auto(dir))throw new Exception("Switch OFF did not persist.");
+  int count, skipped;string prior="# keep\r\n127.0.0.1 localhost\r\n192.0.2.1 custom.example\r\n";
+  var merged=MergeHosts(prior,"192.0.2.2 custom.example\r\n192.0.2.3 added.example",out count,out skipped);
+  if(count!=1||skipped!=1||!merged.StartsWith(prior,StringComparison.Ordinal)||!merged.Contains("192.0.2.3 added.example")||merged.Contains("192.0.2.2 custom.example"))throw new Exception("Hosts merge fixture failed.");
+  if(MergeHosts(merged,"192.0.2.2 custom.example\r\n192.0.2.3 added.example",out count,out skipped)!=merged)throw new Exception("Hosts merge is not stable.");
+  File.WriteAllText(Path.Combine(home,"Проверка","settings.txt"),"Verified three IPSet modes, auto-update switch and hosts preservation/conflict checks on test files only.");
+  foreach(string f in new[]{IpPath(dir),IpPath(dir)+".backup"})if(File.Exists(f))File.Delete(f);
+  Directory.Delete(Path.Combine(dir,"lists"));Directory.Delete(Path.Combine(dir,"utils"));Directory.Delete(dir);
+ }
+}
+static class StockTests {
+ public static string[] Names(string dir){
+  return Directory.GetFiles(dir,"*.bat").Where(x=>!Path.GetFileName(x).StartsWith("service",StringComparison.OrdinalIgnoreCase)).OrderBy(x=>Regex.Replace(Path.GetFileName(x),@"\d+",m=>m.Value.PadLeft(8,'0')),StringComparer.CurrentCultureIgnoreCase).Select(Path.GetFileName).ToArray();
+ }
+ public static string Build(string original){
+  if(Regex.Matches(original,@"(?m)^\s*\$choice = Read-Host").Count!=2||Regex.Matches(original,@"(?m)^\s*\$selectionInput = Read-Host").Count!=1)throw new IOException("Сценарий тестов обновился. Его меню не распознано.");
+  var pause=new Regex(@"(?ms)^function Wait-AnyKey\s*\{.*?^\}");
+  if(!pause.IsMatch(original))throw new IOException("Сценарий тестов обновился. Ожидание ввода не распознано.");
+  string head="$script:ElegiaAnswers = New-Object System.Collections.Queue\r\n"+
+   "[void]$script:ElegiaAnswers.Enqueue($env:ELEGIA_TEST_TYPE)\r\n"+
+   "[void]$script:ElegiaAnswers.Enqueue($env:ELEGIA_TEST_MODE)\r\n"+
+   "[void]$script:ElegiaAnswers.Enqueue($env:ELEGIA_TEST_SET)\r\n"+
+   "function Read-Host { param([string]$Prompt) if($script:ElegiaAnswers.Count -eq 0){ throw 'Unexpected question in stock tests.' }; return $script:ElegiaAnswers.Dequeue() }\r\n";
+  const string stop="Get-Process -Name \"winws\", \"winws2\" -ErrorAction SilentlyContinue | Stop-Process -Force";
+  const string scoped="$elegiaBin=(Join-Path $rootDir 'bin') + [IO.Path]::DirectorySeparatorChar; Get-Process -Name 'winws', 'winws2' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($elegiaBin,[StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force";
+  if(!original.Contains(stop))throw new IOException("Сценарий тестов обновился. Не удалось ограничить остановку процессов.");
+  var script=pause.Replace(original,"function Wait-AnyKey { param([string]$message) }",1).Replace(stop,scoped);
+  script=script.Replace("Write-Host \"Results saved to $resultFile\" -ForegroundColor Green","Write-Host \"__ELEGIA_RESULT__:$resultFile\"");
+  return head+script;
+ }
+ public static string Run(string dir,int type,int[] numbers,Action<string> progress){
+  if(type!=1&&type!=2)throw new ArgumentOutOfRangeException("type");
+  string util=Path.Combine(dir,"utils"), stock=Path.Combine(util,"test zapret.ps1"), generated=Path.Combine(util,"test elegance gui.ps1");
+  if(numbers.Any(x=>x<1||x>Names(dir).Length))throw new ArgumentException("Неверный номер профиля.");
+  using(var k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\zapret")){if(k!=null)throw new IOException("Для штатного теста служба Zapret не должна быть установлена.");}
+  if(Process.GetProcessesByName("winws").Length+Process.GetProcessesByName("winws2").Length>0)throw new IOException("Сначала останови уже работающие процессы Zapret.");
+  LocalActions.Put(generated,new UTF8Encoding(true).GetPreamble().Concat(new UTF8Encoding(false).GetBytes(Build(File.ReadAllText(stock)))).ToArray());
+  string ps=Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe");
+  var pi=new ProcessStartInfo(ps,"-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \""+generated+"\"");
+  pi.WorkingDirectory=util;pi.UseShellExecute=false;pi.CreateNoWindow=true;pi.RedirectStandardOutput=true;pi.RedirectStandardError=true;
+  pi.EnvironmentVariables["NO_UPDATE_CHECK"]="1";pi.EnvironmentVariables["ELEGIA_TEST_TYPE"]=type.ToString();pi.EnvironmentVariables["ELEGIA_TEST_MODE"]=numbers.Length==0?"1":"2";
+  pi.EnvironmentVariables["ELEGIA_TEST_SET"]=String.Join(",",numbers.Select(x=>x.ToString()));
+  string report=""; string trouble=""; int seen=0;
+  using(var p=new Process()){
+   p.StartInfo=pi;
+   p.OutputDataReceived+=(s,e)=>{if(e.Data==null)return;string line=e.Data.Trim();
+    if(line.StartsWith("__ELEGIA_RESULT__:"))report=line.Substring("__ELEGIA_RESULT__:".Length);
+    if(line.StartsWith("[ERROR]"))trouble=line;
+    if(++seen%10==0)progress("Штатные тесты выполняются…");
+   };
+   p.ErrorDataReceived+=(s,e)=>{if(!String.IsNullOrWhiteSpace(e.Data))trouble=e.Data.Trim();};
+   p.Start();p.BeginOutputReadLine();p.BeginErrorReadLine();p.WaitForExit();
+   if(p.ExitCode!=0||report.Length==0)throw new IOException(trouble.Length==0?"Штатные тесты не создали отчёт.":trouble);
+  }
+  var path=Path.GetFullPath(report);
+  if(!path.StartsWith(Path.Combine(util,"test results")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||!File.Exists(path))throw new IOException("Тесты вернули неизвестный путь к отчёту.");
+  return path;
+ }
+}
+sealed class SettingsSwitch : CheckBox {
+ bool over;
+ float thumb=0,from=0,to=0;
+ readonly Stopwatch motion=new Stopwatch();
+ readonly System.Windows.Forms.Timer frames=new System.Windows.Forms.Timer{Interval=15};
+ const float Millis=220;
+ public float KnobPosition{get{return thumb;}} public bool ForceAnimationForPreview=false;
+ public SettingsSwitch(){
+  AutoSize=false;Cursor=Cursors.Hand;DoubleBuffered=true;ResizeRedraw=true;Font=new Font("Segoe UI Semibold",10.5f);
+  SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
+  frames.Tick+=(s,e)=>{UpdatePosition();Invalidate();};
+ }
+ protected override void OnMouseEnter(EventArgs e){over=true;base.OnMouseEnter(e);Invalidate();}
+ protected override void OnMouseLeave(EventArgs e){over=false;base.OnMouseLeave(e);Invalidate();}
+ protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);thumb=to=Checked?1f:0f;}
+ protected override void OnHandleDestroyed(EventArgs e){frames.Stop();motion.Reset();base.OnHandleDestroyed(e);}
+ protected override void Dispose(bool disposing){if(disposing){frames.Stop();motion.Reset();base.Dispose(disposing);frames.Dispose();return;}base.Dispose(disposing);}
+ void UpdatePosition(){
+  if(!motion.IsRunning)return;
+  float t=Math.Min(1f,(float)motion.Elapsed.TotalMilliseconds/Millis);
+  float curve=t*t*(3f-2f*t);thumb=from+(to-from)*curve;
+  if(t>=1){thumb=to;frames.Stop();motion.Reset();}
+ }
+ protected override void OnCheckedChanged(EventArgs e){
+  UpdatePosition();from=thumb;to=Checked?1f:0f;
+  if(!IsHandleCreated||(!ForceAnimationForPreview&&!SystemInformation.IsMenuAnimationEnabled)){thumb=to;frames.Stop();motion.Reset();}
+  else{motion.Restart();frames.Start();}
+  base.OnCheckedChanged(e);Invalidate();
+ }
+ static Color Blend(Color a,Color b,float t){
+  return Color.FromArgb((int)(a.R+(b.R-a.R)*t),(int)(a.G+(b.G-a.G)*t),(int)(a.B+(b.B-a.B)*t));
+ }
+ protected override void OnPaint(PaintEventArgs e){
+  var g=e.Graphics;g.Clear(Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;if(Width<100||Height<50)return;
+  var card=new Rectangle(7,5,Width-15,Height-15);
+  for(int n=3;n>=0;n--)using(var path=SoftButton.PathFor(new Rectangle(card.X,card.Y+4+n,card.Width,card.Height),18))using(var b=new SolidBrush(Color.FromArgb(17,0,0,0)))g.FillPath(b,path);
+  using(var path=SoftButton.PathFor(card,18))using(var b=new SolidBrush(over?Color.FromArgb(52,43,33):Color.FromArgb(39,36,31)))using(var p=new Pen(over||Focused?Color.FromArgb(177,134,75):Color.FromArgb(67,60,51))){g.FillPath(b,path);g.DrawPath(p,path);}
+  var pill=new Rectangle(card.Right-68,card.Top+(card.Height-28)/2,52,28);
+  var track=Blend(Color.FromArgb(81,78,74),Color.FromArgb(235,178,94),thumb);
+  var inner=Blend(Color.FromArgb(63,61,59),Color.FromArgb(186,128,55),thumb);
+  using(var path=SoftButton.PathFor(pill,14))
+  using(var fill=new LinearGradientBrush(pill,track,inner,90f))
+  using(var rim=new Pen(Blend(Color.FromArgb(111,105,98),Color.FromArgb(238,188,115),thumb))){g.FillPath(fill,path);g.DrawPath(rim,path);}
+  float x=pill.X+4+24*thumb,y=pill.Y+4;
+  using(var shadow=new SolidBrush(Color.FromArgb(65,0,0,0)))g.FillEllipse(shadow,x,y+2,20,20);
+  var ball=new RectangleF(x,y,20,20);
+  using(var b=new LinearGradientBrush(ball,Blend(Color.FromArgb(224,220,214),Color.FromArgb(255,244,218),thumb),Blend(Color.FromArgb(187,182,174),Color.FromArgb(242,211,154),thumb),90f))g.FillEllipse(b,ball);
+  var fg=Color.FromArgb(248,242,231);var quiet=Color.FromArgb(187,176,158);var flags=TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis;
+  TextRenderer.DrawText(g,Text,Font,new Rectangle(card.Left+23,card.Top+14,Math.Max(1,card.Width-98),24),fg,flags|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+  using(var mini=new Font("Segoe UI",9.25f))TextRenderer.DrawText(g,Checked?"Включена":"Выключена",mini,new Rectangle(card.Left+23,card.Top+41,Math.Max(1,card.Width-92),22),quiet,flags|TextFormatFlags.SingleLine);
+ }
+}
+sealed class DropdownWell : Panel {
+ public DropdownWell(){DoubleBuffered=true;ResizeRedraw=true;BackColor=Color.FromArgb(20,19,18);Padding=new Padding(8);Margin=new Padding(8,-6,13,16);}
+ protected override void OnPaintBackground(PaintEventArgs e){
+  base.OnPaintBackground(e);if(Width<6||Height<6)return;
+  var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;var box=new Rectangle(1,1,Width-4,Height-5);
+  using(var shadow=SoftButton.PathFor(new Rectangle(2,4,Width-4,Height-5),13))using(var b=new SolidBrush(Color.FromArgb(70,0,0,0)))g.FillPath(b,shadow);
+  using(var shape=SoftButton.PathFor(box,13))
+  using(var b=new SolidBrush(Color.FromArgb(40,34,27)))
+  using(var line=new Pen(Color.FromArgb(117,92,60))){g.FillPath(b,shape);g.DrawPath(line,shape);}
+ }
+}
+sealed class GoldPicker : Button {
+ public readonly List<object> Items=new List<object>();
+ public readonly Panel OptionsPanel=new DropdownWell();
+ public event EventHandler SelectedIndexChanged;
+ int selected=-1,hovered=-1;
+ bool hover;
+ readonly ListBox options=new ListBox();
+ public int SelectedIndex{get{return selected;}set{if(selected==value)return;selected=value;Invalidate();if(SelectedIndexChanged!=null)SelectedIndexChanged(this,EventArgs.Empty);}}
+ public GoldPicker(){
+  Font=new Font("Segoe UI",10.5f);Height=43;Margin=new Padding(8,3,13,16);Cursor=Cursors.Hand;FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;
+  BackColor=Color.FromArgb(43,38,31);ForeColor=Color.FromArgb(246,239,226);AccessibleRole=AccessibleRole.ComboBox;
+  SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
+  OptionsPanel.TabStop=false;OptionsPanel.Visible=false;
+  options.Dock=DockStyle.Fill;options.BorderStyle=BorderStyle.None;options.IntegralHeight=false;options.BackColor=Color.FromArgb(40,34,27);
+  options.ForeColor=ForeColor;options.Font=Font;options.DrawMode=DrawMode.OwnerDrawFixed;options.ItemHeight=37;options.AccessibleName="Варианты выбора";
+  options.DrawItem+=PaintOption;OptionsPanel.Controls.Add(options);
+  options.MouseMove+=(s,e)=>{int i=options.IndexFromPoint(e.Location);if(hovered!=i){hovered=i;options.Invalidate();}};
+  options.MouseLeave+=(s,e)=>{hovered=-1;options.Invalidate();};
+  options.MouseUp+=(s,e)=>{if(e.Button==MouseButtons.Left)CommitChoice(options.IndexFromPoint(e.Location));};
+  options.KeyDown+=(s,e)=>{
+   if(e.KeyCode==Keys.Enter||e.KeyCode==Keys.Space){e.Handled=true;e.SuppressKeyPress=true;CommitChoice(options.SelectedIndex);}
+   else if(e.KeyCode==Keys.Escape){e.Handled=true;e.SuppressKeyPress=true;Collapse(true);}
+  };
+  options.LostFocus+=(s,e)=>{
+   if(IsDisposed||Disposing||!IsHandleCreated)return;
+   try{BeginInvoke((Action)(()=>{if(!IsDisposed&&!Disposing&&!Focused&&!options.ContainsFocus)Collapse(false);}));}
+   catch(InvalidOperationException){}
+  };
+  Click+=(s,e)=>Toggle();
+ }
+ public void CommitChoice(int index){
+  if(index<0||index>=Items.Count)return;
+  Collapse(true);SelectedIndex=index;
+ }
+ void Collapse(bool focus){
+  if(OptionsPanel.IsDisposed||!OptionsPanel.Visible)return;
+  OptionsPanel.Visible=false;hovered=-1;Invalidate();
+  if(focus&&CanFocus)Focus();
+ }
+ void Toggle(){
+  if(OptionsPanel.Visible){Collapse(true);return;}
+  if(Items.Count==0||OptionsPanel.IsDisposed)return;
+  if(Parent!=null)foreach(var other in Parent.Controls.OfType<GoldPicker>())if(other!=this)other.Collapse(false);
+  options.BeginUpdate();options.Items.Clear();options.Items.AddRange(Items.ToArray());
+  options.SelectedIndex=selected>=0&&selected<Items.Count?selected:0;
+  OptionsPanel.Height=Math.Min(37*Items.Count+18,252);options.EndUpdate();
+  OptionsPanel.Visible=true;Invalidate();options.Focus();
+ }
+ void PaintOption(object sender,DrawItemEventArgs e){
+  if(e.Index<0||e.Index>=options.Items.Count){e.DrawBackground();return;}
+  var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+  using(var canvas=new SolidBrush(options.BackColor))g.FillRectangle(canvas,e.Bounds);
+  bool current=e.Index==selected,highlight=e.Index==hovered||((e.State&DrawItemState.Selected)!=0&&options.Focused);
+  if(current||highlight){
+   var r=new Rectangle(e.Bounds.X+2,e.Bounds.Y+3,Math.Max(6,e.Bounds.Width-4),e.Bounds.Height-6);
+   using(var p=SoftButton.PathFor(r,9))using(var b=new SolidBrush(highlight?Color.FromArgb(70,54,34):Color.FromArgb(57,45,31)))g.FillPath(b,p);
+  }
+  var tone=current?Color.FromArgb(246,195,112):ForeColor;
+  TextRenderer.DrawText(g,Convert.ToString(options.Items[e.Index]),Font,new Rectangle(e.Bounds.X+13,e.Bounds.Y,e.Bounds.Width-45,e.Bounds.Height),tone,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPadding);
+  if(current){
+   int x=e.Bounds.Right-19,y=e.Bounds.Top+e.Bounds.Height/2;
+   using(var pen=new Pen(tone,1.8f))g.DrawLines(pen,new[]{new Point(x-4,y),new Point(x-1,y+3),new Point(x+5,y-4)});
+  }
+ }
+ protected override void OnMouseEnter(EventArgs e){hover=true;base.OnMouseEnter(e);Invalidate();}
+ protected override void OnMouseLeave(EventArgs e){hover=false;base.OnMouseLeave(e);Invalidate();}
+ protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
+ protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
+ protected override void OnPaint(PaintEventArgs e){
+  var g=e.Graphics;g.Clear(Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;if(Width<6||Height<8)return;
+  var box=new Rectangle(1,1,Width-3,Height-3);bool expanded=OptionsPanel.Visible;
+  using(var path=SoftButton.PathFor(box,12))using(var b=new SolidBrush(hover||expanded?Color.FromArgb(56,46,34):BackColor))using(var p=new Pen(hover||Focused||expanded?Color.FromArgb(173,130,73):Color.FromArgb(83,70,53))){g.FillPath(b,path);g.DrawPath(p,path);}
+  string value=selected>=0&&selected<Items.Count?Convert.ToString(Items[selected]):"Выбрать";
+  TextRenderer.DrawText(g,value,Font,new Rectangle(13,0,Math.Max(1,Width-48),Height),ForeColor,TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
+  int x=Width-21,y=Height/2,d=expanded?-1:1;
+  using(var pen=new Pen(Color.FromArgb(231,167,84),1.6f))g.DrawLines(pen,new[]{new Point(x-4,y-2*d),new Point(x,y+2*d),new Point(x+4,y-2*d)});
+ }
+}
+
+
+
