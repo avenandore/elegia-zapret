@@ -44,7 +44,7 @@ static class Program {
   }
   if(args.Length>0 && args[0]=="--check") { try { var a=Updater.Latest(); File.WriteAllText(Path.Combine(home,"check-result.txt"),a.Version+" "+a.Name+" "+a.Digest); } catch(Exception e) { File.WriteAllText(Path.Combine(home,"check-result.txt"),e.Message); Environment.ExitCode=1; } return; }
   Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-  try { if(args.Length>0&&args[0]=="--layout-smoke"){using(var d=new Dashboard(home,true)){d.VerifyLayout();}return;} Application.Run(new Dashboard(home)); }
+  try { if(args.Length>0&&args[0]=="--layout-smoke"){using(var d=new Dashboard(home,true)){d.VerifyLayout();}return;} if(!Bootstrap.Ready(home))return; Application.Run(new Dashboard(home)); }
   catch(Exception e) { if(args.Length>0){File.WriteAllText(Path.Combine(home,"layout-error.txt"),e.ToString());Environment.ExitCode=1;return;} MessageBox.Show(e.Message,"Elegia Zapret",MessageBoxButtons.OK,MessageBoxIcon.Error); }
  }
 }
@@ -57,7 +57,24 @@ static class Engine {
   if(!m.Success) throw new InvalidDataException("Версия в service.bat не распознана.");
   return m.Groups[1].Value;
  }
+ public static void CheckPackage(string dir){
+  if(!File.Exists(Path.Combine(dir,"service.bat"))||!Directory.Exists(Path.Combine(dir,"bin"))||!Directory.Exists(Path.Combine(dir,"lists"))||!Directory.Exists(Path.Combine(dir,"utils")))
+   throw new IOException("В engine не найдены service.bat и папки bin, lists, utils.");
+  if(!File.Exists(Path.Combine(dir,"bin","winws2.exe")))throw new IOException("В engine\bin не найден winws2.exe.");
+  CheckMenu(File.ReadAllText(Path.Combine(dir,"service.bat"),Encoding.UTF8));
+ }
+ public static void CheckMenu(string script){
+  if(script.IndexOf("raw.githubusercontent.com/Flowseal/zapret-discord-youtube/",StringComparison.OrdinalIgnoreCase)<0)
+   throw new InvalidDataException("Пакет не распознан как Flowseal. Совместимость с этим форком не проверена.");
+  string[] routes={"service_install","service_remove","service_status","game_switch","ipset_switch","check_updates_switch","youtube_ws_switch","replace_active_fakes","ipset_update","hosts_update","service_check_updates","service_diagnostics","run_tests"};
+  for(int n=0;n<routes.Length;n++){
+   var m=Regex.Matches(script,@"(?im)^\s*if\s+""%menu_choice%""=="""+(n+1)+@"""\s+goto\s+([a-z0-9_]+)\s*$");
+   if(m.Count!=1||!m[0].Groups[1].Value.Equals(routes[n],StringComparison.OrdinalIgnoreCase))
+    throw new InvalidDataException("Меню service.bat отличается от проверенного Flowseal. Оболочка не запустит неизвестные действия.");
+  }
+ }
  public static string Build(string dir) {
+  CheckPackage(dir);
   var lines=File.ReadAllLines(Path.Combine(dir,"service.bat"),new UTF8Encoding(false,true));
   var result=new List<string>(); int menus=0;
   bool fakes=false;
@@ -294,6 +311,12 @@ sealed class Dashboard : Form {
  void CaptureOption(string folder,string name){Application.DoEvents();using(var b=new Bitmap(Width,Height)){DrawToBitmap(b,new Rectangle(0,0,b.Width,b.Height));b.Save(Path.Combine(folder,name),System.Drawing.Imaging.ImageFormat.Png);}}
  public void VerifyLayout(){
   string checkDir=Path.Combine(home,"Проверка");Directory.CreateDirectory(checkDir);
+  string engine=Path.Combine(home,"engine");Engine.CheckPackage(engine);
+  string bad=File.ReadAllText(Path.Combine(engine,"service.bat"),Encoding.UTF8).Replace("goto service_install","goto service_remove");
+  bool refused=false;try{Engine.CheckMenu(bad);}catch(InvalidDataException){refused=true;}
+  if(!refused)throw new Exception("Different service action was not rejected.");
+  refused=false;try{Engine.CheckPackage(Path.Combine(checkDir,"no-engine-fixture"));}catch(IOException){refused=true;}
+  if(!refused)throw new Exception("Missing engine was not rejected.");
   menuPicks=Enumerable.Range(0,14).Select(k=>new Pick(k.ToString(),Names[k])).ToArray();
   Size=new Size(1080,720);StartPosition=FormStartPosition.Manual;Location=new Point(-11500,-11500);ShowInTaskbar=false;
   Show();Application.DoEvents();
@@ -1124,4 +1147,35 @@ sealed class GoldPicker : Button {
 }
 
 
+
+
+static class Bootstrap {
+ const string Releases="https://github.com/Flowseal/zapret-discord-youtube/releases";
+ public static bool Ready(string home){
+  string dir=Path.Combine(home,"engine");
+  try{Engine.CheckPackage(dir);return true;}catch(Exception){}
+  using(var f=new Form()){
+   f.Text="Elegia Zapret — подключение Flowseal";f.StartPosition=FormStartPosition.CenterScreen;
+   f.FormBorderStyle=FormBorderStyle.FixedDialog;f.ClientSize=new Size(650,335);f.MaximizeBox=false;f.MinimizeBox=false;
+   f.BackColor=Color.FromArgb(25,23,20);f.ForeColor=Color.FromArgb(248,242,231);f.Font=new Font("Segoe UI",10.5f);
+   f.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+   var title=new Label{Text="Подключи Flowseal Zapret",Location=new Point(28,27),Size=new Size(594,42),Font=new Font("Segoe UI Semibold",21),ForeColor=Color.FromArgb(242,192,114)};
+   var help=new Label{Text="1. Скачай ZIP из официальных релизов Flowseal.\r\n2. Распакуй его содержимое в engine рядом с приложением.\r\n3. Проверь, что engine\\service.bat лежит прямо в engine, без лишней папки.",Location=new Point(30,88),Size=new Size(593,85)};
+   var note=new Label{Text="Оболочка поддерживает штатное меню проверенного Flowseal. Если пакет другой или меню изменилось, неизвестные действия не запустятся.",Location=new Point(30,175),Size=new Size(573,46),ForeColor=Color.FromArgb(187,176,158)};
+   var feedback=new Label{Location=new Point(30,277),Size=new Size(584,48),ForeColor=Color.FromArgb(242,192,114)};
+   Action check=()=>{
+    try{Engine.CheckPackage(dir);f.DialogResult=DialogResult.OK;f.Close();}
+    catch(Exception e){feedback.Text=e.Message;}
+   };
+   var g=new SoftButton{Text="Релизы Flowseal",Location=new Point(23,231),Size=new Size(184,49),Radius=14};
+   var folder=new SoftButton{Text="Открыть engine",Location=new Point(212,231),Size=new Size(180,49),Radius=14};
+   var done=new SoftButton{Text="Проверить engine",Location=new Point(397,231),Size=new Size(220,49),Radius=14};
+   g.Click+=(s,e)=>{try{Process.Start(Releases);}catch(Exception x){feedback.Text=x.Message;}};
+   folder.Click+=(s,e)=>{try{Directory.CreateDirectory(dir);Process.Start("explorer.exe","\""+dir.TrimEnd('\\')+"\"");}catch(Exception x){feedback.Text=x.Message;}};
+   done.Click+=(s,e)=>check();
+   f.Controls.AddRange(new Control[]{title,help,note,g,folder,done,feedback});f.AcceptButton=done;
+   return f.ShowDialog()==DialogResult.OK;
+  }
+ }
+}
 
