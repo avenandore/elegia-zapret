@@ -276,6 +276,7 @@ sealed class Dashboard : Form {
   top.Controls.Add(tabs,0,1);grid.Controls.Add(top,0,0);
   var pane=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=3,ColumnCount=1,Padding=new Padding(40,26,40,12),Margin=new Padding(0),BackColor=Bg};
   pane.RowStyles.Add(new RowStyle(SizeType.Absolute,36));pane.RowStyles.Add(new RowStyle(SizeType.Absolute,44));pane.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+  head.TextChanged+=(sender,e)=>{bool duplicate=Array.IndexOf(Parts,head.Text)>=0&&head.Text!=Parts[2];head.Visible=!duplicate;pane.RowStyles[0].Height=duplicate?0:36;};
   head.Dock=DockStyle.Fill;head.Font=new Font("Segoe UI Semibold",15);head.ForeColor=Fg;head.TextAlign=ContentAlignment.MiddleLeft;
   query.Dock=DockStyle.None;query.TextAlign=ContentAlignment.MiddleLeft;query.Text="Загрузка меню…";query.ForeColor=Muted;query.AutoEllipsis=true;
   queryHeader.Dock=DockStyle.Fill;queryHeader.Margin=new Padding(0,0,9,0);queryHeader.BackColor=Bg;queryHeader.Controls.Add(query);queryHeader.Resize+=(sender,e)=>LayoutToolsHeader();
@@ -317,7 +318,7 @@ sealed class Dashboard : Form {
   for(int n=0;n<4;n++){
    if(n==0||n==2){section=n;ShowMain();}else nav[n==3?2:n].PerformClick();
    Application.DoEvents();
-   if(section!=n||buttons.Controls.Count!=expected[n]||head.Text!=Parts[n]||!nav[n==2||n==3?2:n].Selected||!buttons.Controls.OfType<SoftButton>().All(c=>c.Right<=buttons.ClientSize.Width))
+   if(section!=n||buttons.Controls.Count!=expected[n]||head.Text!=Parts[n]||head.Visible!=(n==2)||((TableLayoutPanel)head.Parent).GetRowHeights()[0]!=(n==2?36:0)||!nav[n==2||n==3?2:n].Selected||!buttons.Controls.OfType<SoftButton>().All(c=>c.Right<=buttons.ClientSize.Width))
     throw new Exception("Layout navigation failed in "+Parts[n]);
    using(var bitmap=new Bitmap(Width,Height)){DrawToBitmap(bitmap,new Rectangle(0,0,bitmap.Width,bitmap.Height));bitmap.Save(Path.Combine(checkDir,new[]{"Actions-Service.png","Actions-Filters.png","Actions-Updates.png","Actions-Tools.png"}[n]),System.Drawing.Imaging.ImageFormat.Png);}
   }
@@ -334,8 +335,8 @@ sealed class Dashboard : Form {
    if(ipPicker.OptionsPanel.Visible||ipPicker.OptionsPanel.IsDisposed)throw new Exception("Dropdown did not close cleanly.");
   }
   ipPicker.PerformClick();CaptureOption(checkDir,"Inline-IPSet.png");ipPicker.PerformClick();
-  FindBack();CaptureOption(checkDir,"Actions-IPSet.png");ShowMain();BundledFiles();if(buttons.Controls.OfType<TableLayoutPanel>().SelectMany(c=>c.Controls.OfType<MintPicker>()).Count()!=2)throw new Exception("Template picker missing.");
-  FindBack();CaptureOption(checkDir,"Actions-Templates.png");section=0;ShowMain();ServiceReport();if(buttons.Controls.Count!=4)throw new Exception("Status needs one back action and three read-only rows.");FindBack().PerformClick();if(head.Text!=Parts[0])throw new Exception("Status back failed.");
+  if(!head.Visible)throw new Exception("Subpage heading missing.");FindBack();CaptureOption(checkDir,"Actions-IPSet.png");ShowMain();BundledFiles();if(buttons.Controls.OfType<TableLayoutPanel>().SelectMany(c=>c.Controls.OfType<MintPicker>()).Count()!=2)throw new Exception("Template picker missing.");
+  FindBack();CaptureOption(checkDir,"Actions-Templates.png");section=0;ShowMain();ServiceReport();if(buttons.Controls.Count!=4)throw new Exception("Status needs one back action and three read-only rows.");FindBack().PerformClick();if(head.Text!=Parts[0]||head.Visible)throw new Exception("Status back failed.");
   section=3;ShowMain();if(headerSwitch==null||!headerSwitch.Visible||!headerSwitch.Compact||headerSwitch.Parent!=queryHeader||query.Right>headerSwitch.Left||buttons.Controls.OfType<SettingsSwitch>().Any())throw new Exception("Compact header switch missing.");
   section=3;ShowMain();DiagnosticsPage();FindBack();CaptureOption(checkDir,"Actions-Diagnostics.png");ShowMain();TestSetup();if(headerSwitch!=null)throw new Exception("Switch persisted on a subpage.");FindBack();CaptureOption(checkDir,"Actions-Tests.png");if(buttons.Controls.OfType<TableLayoutPanel>().SelectMany(c=>c.Controls.OfType<MintPicker>()).Count()!=2)throw new Exception("Tests picker missing.");
   section=1;ShowMain();
@@ -348,7 +349,7 @@ sealed class Dashboard : Form {
   if(actions.Length!=2||!actions[0].Primary||!actions[1].Danger)throw new Exception("Profile action row missing.");actions[0].VerifyPrimaryFeedback();
   CaptureOption(checkDir,"Actions-Profile.png");
   ShowMain();
-  if(!nav[0].Enabled)throw new Exception("Navigation did not resume");
+  if(!nav[0].Enabled||head.Visible)throw new Exception("Navigation did not resume");
   using(var example=new SettingsSwitch{Text="Animation",Width=330,Height=91,ForceAnimationForPreview=true}){
    buttons.Controls.Add(example);var h=example.Handle;
    example.Checked=true;System.Threading.Thread.Sleep(82);Application.DoEvents();
@@ -359,7 +360,7 @@ sealed class Dashboard : Form {
    if(example.KnobPosition>0.01f)throw new Exception("Switch does not reach OFF.");
    buttons.Controls.Remove(example);
   }
-  File.WriteAllText(Path.Combine(checkDir,"layout.txt"),"Verified 3 categories, centered Back rows, service/game actions and primary hover/pressed colors, compact tools switch, navigation, card placement and screenshots.");
+  File.WriteAllText(Path.Combine(checkDir,"layout.txt"),"Verified 3 categories without duplicate headings, distinct subpage titles, centered Back rows, service/game actions and primary hover/pressed colors, compact tools switch, navigation, card placement and screenshots.");
   Hide();
  }
  [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
