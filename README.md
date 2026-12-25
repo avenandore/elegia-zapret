@@ -4,6 +4,10 @@
 
 **Оригинал:** [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube).
 
+## Интерфейс
+
+Mint Accent: три раздела в верхней панели, мятные векторные значки, фактическое состояние службы и текущий профиль. Обновления находятся в «Инструментах». Штатный движок Flowseal не изменён.
+
 ## Скачать
 
 В [Releases](https://github.com/avenandore/elegia-zapret/releases) есть два архива:
