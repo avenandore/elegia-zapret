@@ -1,0 +1,100 @@
+name: Build and publish Elegia Zapret v2.1.1
+on:
+  push:
+    branches: [main, mint-interface-v211]
+    paths: ['.github/workflows/release-v211.yml', 'ZapretGui.cs']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: elegia-v2-1-1-${{ github.ref }}
+jobs:
+  publish:
+    if: github.repository == 'avenandore/elegia-zapret' && !github.event.repository.private
+    runs-on: windows-2022
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - name: Check out release sources
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build Windows application
+        shell: pwsh
+        run: |
+          .\build.ps1
+          if (-not (Test-Path -LiteralPath 'Elegia Zapret.exe')) { throw 'Application build missing' }
+          $exe = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath 'Elegia Zapret.exe').Path))
+          if ($exe -notmatch 'requestedExecutionLevel\s+level="requireAdministrator"') { throw 'Missing UAC manifest' }
+      - name: Package GUI-only and official Flowseal bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path build,build\gui,build\gui\engine,build\bundle,build\upstream | Out-Null
+          foreach ($dir in 'build\gui','build\bundle') {
+            Copy-Item -LiteralPath 'Elegia Zapret.exe','README.md','THIRD-PARTY-NOTICES.txt' -Destination $dir
+          }
+          Set-Content -LiteralPath 'build\gui\engine\PUT-FLOWSEAL-HERE.txt' -Value 'Extract the official Flowseal ZIP into this folder. service.bat must be directly in engine.' -Encoding ascii
+          $upstream = 'https://github.com/Flowseal/zapret-discord-youtube/releases/download/2.0.0/zapret-discord-youtube-2.0.0.zip'
+          Invoke-WebRequest -Uri $upstream -OutFile 'build\upstream.zip' -TimeoutSec 60
+          if ((Get-FileHash -LiteralPath 'build\upstream.zip').Hash -ine 'd684dd566ff286a4c4fc5615e06455058859f01e98142e2853468a9509ac3d70') { throw 'Official Flowseal ZIP digest mismatch' }
+          Expand-Archive -LiteralPath 'build\upstream.zip' -DestinationPath 'build\upstream'
+          $items = @(Get-ChildItem -LiteralPath 'build\upstream' -Filter service.bat -Recurse -File)
+          if ($items.Count -ne 1) { throw 'Unexpected upstream folder structure' }
+          Copy-Item -LiteralPath $items[0].Directory.FullName -Recurse -Destination 'build\bundle\engine'
+          if (!(Test-Path -LiteralPath 'build\bundle\engine\LICENSE.txt')) {
+            Copy-Item -LiteralPath 'THIRD-PARTY-NOTICES.txt' -Destination 'build\bundle\engine\LICENSE.txt'
+          }
+          $gui='build\Elegia-Zapret-v2.1.1-gui-only-win64.zip'
+          $bundle='build\Elegia-Zapret-v2.1.1-win64.zip'
+          Compress-Archive -Path 'build\gui\*' -DestinationPath $gui -CompressionLevel Optimal
+          Compress-Archive -Path 'build\bundle\*' -DestinationPath $bundle -CompressionLevel Optimal
+          Get-FileHash -LiteralPath $gui,$bundle | ForEach-Object {$_.Hash.ToLowerInvariant()+'  '+(Split-Path -Leaf $_.Path)} | Set-Content -LiteralPath 'build\SHA256SUMS.txt' -Encoding ascii
+      - name: Verify native UI and isolated settings
+        shell: pwsh
+        run: |
+          $app = (Resolve-Path -LiteralPath 'build\bundle\Elegia Zapret.exe').Path
+          $qa = Join-Path (Split-Path -Parent $app) 'Проверка'
+          New-Item -ItemType Directory -Force -Path $qa | Out-Null
+          foreach ($mode in '--layout-smoke','--data-smoke') {
+            $p = Start-Process -FilePath $app -ArgumentList $mode -PassThru
+            if (!$p.WaitForExit(90000)) { $p.Kill(); throw "Timed out: $mode" }
+            if ($p.ExitCode -ne 0) {
+              Get-ChildItem -LiteralPath (Split-Path -Parent $app),$qa -Filter '*error.txt' | ForEach-Object { Get-Content -LiteralPath $_.FullName }
+              throw "Verification failed: $mode ($($p.ExitCode))"
+            }
+          }
+          Get-Content -LiteralPath (Join-Path $qa 'layout.txt'),(Join-Path $qa 'settings.txt')
+      - name: Retain UI screenshots and test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: elegia-mint-ui-validation
+          path: |
+            build/bundle/Проверка/
+            build/bundle/layout-error.txt
+          if-no-files-found: warn
+      - name: Publish one public release
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exists = gh release list --repo $env:GITHUB_REPOSITORY --limit 50 --json tagName --jq '[.[] | select(.tagName == "v2.1.1")] | length'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot check existing release' }
+          if ($exists -eq '1') { Write-Host 'Release v2.1.1 already exists; left unchanged'; exit 0 }
+          @'
+          Неофициальная графическая оболочка для [Zapret от Flowseal](https://github.com/Flowseal/zapret-discord-youtube), Windows x64.
+
+          Интерфейс Mint Accent по макету 2.1.1: отдельная центрированная кнопка «Назад», мятный эффект нажатия основных кнопок, удаление службы рядом с применением и компактный переключатель обновлений в шапке инструментов.
+
+          - **win64** — оболочка с чистым официальным Flowseal 2.0.0.
+          - **gui-only-win64** — только оболочка. Официальный ZIP Flowseal можно скачать самостоятельно и распаковать в папку engine.
+          - **SHA256SUMS.txt** — контрольные суммы архивов.
+
+          Распакуйте архив целиком и запустите Elegia Zapret.exe. Windows запросит права администратора. Запуск приложения сам по себе не устанавливает служб.
+          '@ | Set-Content -LiteralPath 'build\release-notes.md' -Encoding utf8
+          gh release create v2.1.1 'build\Elegia-Zapret-v2.1.1-win64.zip' 'build\Elegia-Zapret-v2.1.1-gui-only-win64.zip' 'build\SHA256SUMS.txt' --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'Elegia Zapret v2.1.1' --notes-file 'build\release-notes.md'
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }

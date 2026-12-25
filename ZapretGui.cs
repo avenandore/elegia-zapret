@@ -159,7 +159,7 @@ sealed class BrandMark : Control{
 }
 sealed class SoftButton : Button {
  public string Detail="", IconKind="";
- public bool Selected=false, Sidebar=false, Navigate=true, Danger=false;
+ public bool Selected=false, Sidebar=false, Navigate=true, Danger=false, Primary=false, Back=false, DangerSolid=false;
  public int Radius=12;
  bool over=false,pressed=false;
  public SoftButton(){
@@ -176,7 +176,21 @@ sealed class SoftButton : Button {
  protected override void OnMouseDown(MouseEventArgs e){pressed=true;base.OnMouseDown(e);Invalidate();}
  protected override void OnMouseUp(MouseEventArgs e){pressed=false;base.OnMouseUp(e);Invalidate();}
  protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
- protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
+ protected override void OnLostFocus(EventArgs e){pressed=false;base.OnLostFocus(e);Invalidate();}
+ protected override void OnKeyDown(KeyEventArgs e){if(e.KeyCode==Keys.Space||e.KeyCode==Keys.Enter){pressed=true;Invalidate();}base.OnKeyDown(e);}
+ protected override void OnKeyUp(KeyEventArgs e){pressed=false;base.OnKeyUp(e);Invalidate();}
+ public void VerifyPrimaryFeedback(){
+  if(!Primary||!Enabled)throw new InvalidOperationException("Not a primary action.");
+  bool oldOver=over,oldPress=pressed;
+  try{
+   using(var bmp=new Bitmap(Width,Height)){
+    over=true;pressed=false;DrawToBitmap(bmp,ClientRectangle);
+    if(bmp.GetPixel(Width/2,8).ToArgb()!=Theme.AccentSoft.ToArgb())throw new Exception("Primary hover feedback missing.");
+    pressed=true;DrawToBitmap(bmp,ClientRectangle);
+    if(bmp.GetPixel(Width/2,8).ToArgb()!=Theme.Accent.ToArgb())throw new Exception("Primary pressed feedback missing.");
+   }
+  }finally{over=oldOver;pressed=oldPress;Invalidate();}
+ }
  void DrawGlyph(Graphics g,Rectangle r,Color color){
   var state=g.Save();g.TranslateTransform(r.X+8,r.Y+8);
   float scale=(r.Width-16)/24f;g.ScaleTransform(scale,scale);
@@ -193,7 +207,10 @@ sealed class SoftButton : Button {
   Color fg=Enabled?(Danger?Theme.Danger:Theme.Text):Theme.Muted;
   Color edge=Selected?Theme.AccentBorder:(hot||focus)?Theme.AccentBorder:Theme.Line;
   Color fill=Selected?Theme.AccentSoft:hot&&!down?Theme.Hover:Theme.Card;
-  var box=new Rectangle(0,hot&&!down?0:1,Width-1,Height-3);
+  if(Back){fill=Theme.Bg;fg=Enabled?(hot?Theme.Text:Theme.Secondary):Theme.Muted;edge=hot||focus?Theme.AccentBorder:Theme.Line;}
+  if(Danger){edge=hot||focus?Theme.Danger:Theme.Line;if(DangerSolid){fill=hot?Color.FromArgb(72,34,41):Color.FromArgb(48,27,34);edge=Color.FromArgb(118,49,58);}}
+  if(Primary&&Enabled){if(down){fill=Theme.Accent;edge=Theme.Accent;fg=Theme.Bg;}else if(hot||focus){fill=Theme.AccentSoft;edge=Theme.AccentBorder;fg=Theme.Accent;}}
+  var box=new Rectangle(0,down?2:hot?0:1,Width-1,Height-4);
   using(var face=PathFor(box,Radius))using(var brush=new SolidBrush(fill))using(var pen=new Pen(edge)){g.FillPath(brush,face);g.DrawPath(pen,face);}
   var flags=TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis;
   if(Sidebar){
@@ -203,7 +220,7 @@ sealed class SoftButton : Button {
    TextRenderer.DrawText(g,Text,Font,new Rectangle(63,0,Width-73,Height),Selected?Theme.Accent:fg,flags|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
    if(Selected)using(var b=new SolidBrush(Theme.Accent))g.FillRectangle(b,(Width-28)/2,Height-5,28,3);
   } else if(Detail.Length==0){
-   TextRenderer.DrawText(g,Text,Font,new Rectangle(12,2,Math.Max(1,Width-24),Height-4),Selected?Theme.Accent:fg,flags|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+   TextRenderer.DrawText(g,Text,Font,new Rectangle(12,2,Math.Max(1,Width-24),Height-4),Selected&&!Danger?Theme.Accent:fg,flags|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
   }else{
    int tw=Math.Max(1,Width-52),y=box.Top+15;
    TextRenderer.DrawText(g,Text,Font,new Rectangle(20,y,tw,23),fg,flags|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
@@ -217,6 +234,8 @@ sealed class Dashboard : Form {
  readonly Label head=new Label(), status=new Label(), query=new Label(), badge=new Label(), currentProfile=new Label();
  readonly List<Label> stateValues=new List<Label>();
  readonly FlowLayoutPanel buttons=new FlowLayoutPanel();
+ readonly Panel queryHeader=new Panel();
+ SettingsSwitch headerSwitch;
  readonly List<SoftButton> nav=new List<SoftButton>();
  readonly Queue<string> recent=new Queue<string>();
  readonly System.Windows.Forms.Timer updates=new System.Windows.Forms.Timer{Interval=21600000};
@@ -258,7 +277,8 @@ sealed class Dashboard : Form {
   var pane=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=3,ColumnCount=1,Padding=new Padding(40,26,40,12),Margin=new Padding(0),BackColor=Bg};
   pane.RowStyles.Add(new RowStyle(SizeType.Absolute,36));pane.RowStyles.Add(new RowStyle(SizeType.Absolute,44));pane.RowStyles.Add(new RowStyle(SizeType.Percent,100));
   head.Dock=DockStyle.Fill;head.Font=new Font("Segoe UI Semibold",15);head.ForeColor=Fg;head.TextAlign=ContentAlignment.MiddleLeft;
-  query.Dock=DockStyle.Fill;query.TextAlign=ContentAlignment.MiddleLeft;query.Text="Загрузка меню…";query.ForeColor=Muted;query.AutoEllipsis=true;
+  query.Dock=DockStyle.None;query.TextAlign=ContentAlignment.MiddleLeft;query.Text="Загрузка меню…";query.ForeColor=Muted;query.AutoEllipsis=true;
+  queryHeader.Dock=DockStyle.Fill;queryHeader.Margin=new Padding(0,0,9,0);queryHeader.BackColor=Bg;queryHeader.Controls.Add(query);queryHeader.Resize+=(sender,e)=>LayoutToolsHeader();
   buttons.Dock=DockStyle.Fill;buttons.AutoScroll=true;buttons.WrapContents=true;buttons.BackColor=Bg;buttons.Margin=new Padding(0);buttons.Padding=new Padding(0,0,0,5);
   buttons.Resize+=(s,e)=>FitCards();
   var footer=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,BackColor=Side,Margin=new Padding(0),Padding=new Padding(40,0,40,0)};
@@ -266,7 +286,7 @@ sealed class Dashboard : Form {
   status.Dock=DockStyle.Fill;status.AutoEllipsis=true;status.TextAlign=ContentAlignment.MiddleLeft;status.ForeColor=Muted;status.Font=new Font("Segoe UI",9);
   badge.AutoSize=true;badge.Dock=DockStyle.Fill;badge.TextAlign=ContentAlignment.MiddleRight;badge.ForeColor=Muted;badge.Font=new Font("Segoe UI",9);
   footer.Controls.Add(status,0,0);footer.Controls.Add(badge,1,0);grid.Controls.Add(footer,0,2);
-  pane.Controls.Add(head,0,0);pane.Controls.Add(query,0,1);pane.Controls.Add(buttons,0,2);grid.Controls.Add(pane,0,1);Controls.Add(grid);
+  pane.Controls.Add(head,0,0);pane.Controls.Add(queryHeader,0,1);pane.Controls.Add(buttons,0,2);grid.Controls.Add(pane,0,1);Controls.Add(grid);
   check.Text="Проверить обновления";check.Enabled=true;
   elevate.Enabled=!admin;
   updates.Tick+=async(s,e)=>{if(mainMenu && File.Exists(Path.Combine(dir,"utils","check_updates.enabled"))) await Check(false);};
@@ -274,6 +294,10 @@ sealed class Dashboard : Form {
   if(!preview)Shown+=async (s,e)=>{ OpenEngine(); RefreshProfile(); profilePoll.Start(); updates.Start(); if(File.Exists(Path.Combine(dir,"utils","check_updates.enabled"))) await Check(false); };
   FormClosing+=(s,e)=>{ if(updating){e.Cancel=true;return;} if(proc!=null&&!proc.HasExited&&!mainMenu&&MessageBox.Show(this,"Действие ещё открыто. Всё равно закрыть интерфейс?","Elegia Zapret",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){e.Cancel=true;return;} closing=true; profilePoll.Stop(); updates.Stop(); StopEngine(); };
   head.Text=Parts[0];RefreshStatus();
+ }
+ SoftButton FindBack(){
+  Application.DoEvents();var b=buttons.Controls.OfType<Panel>().SelectMany(x=>x.Controls.OfType<SoftButton>()).Single(x=>x.Back);
+  if(Math.Abs(b.Left+b.Width/2-b.Parent.ClientSize.Width/2)>1)throw new Exception("Back button not centered.");return b;
  }
  void CaptureOption(string folder,string name){Application.DoEvents();using(var b=new Bitmap(Width,Height)){DrawToBitmap(b,new Rectangle(0,0,b.Width,b.Height));b.Save(Path.Combine(folder,name),System.Drawing.Imaging.ImageFormat.Png);}}
  public void VerifyLayout(){
@@ -289,7 +313,7 @@ sealed class Dashboard : Form {
   Show();Application.DoEvents();
   shelfProfile("Не запущен",false); if(currentProfile.Text!="Не запущен"||currentProfile.ForeColor!=Muted)throw new Exception("Inactive profile rendering failed");
   shelfProfile(ProfileName("general (ALT3).bat"),true); if(currentProfile.Text!="general (ALT3)"||currentProfile.ForeColor!=Accent)throw new Exception("Active profile rendering failed");
-  int[] expected={admin?2:3,4,4,4};
+  int[] expected={admin?2:3,4,4,3};
   for(int n=0;n<4;n++){
    if(n==0||n==2){section=n;ShowMain();}else nav[n==3?2:n].PerformClick();
    Application.DoEvents();
@@ -310,11 +334,19 @@ sealed class Dashboard : Form {
    if(ipPicker.OptionsPanel.Visible||ipPicker.OptionsPanel.IsDisposed)throw new Exception("Dropdown did not close cleanly.");
   }
   ipPicker.PerformClick();CaptureOption(checkDir,"Inline-IPSet.png");ipPicker.PerformClick();
-  CaptureOption(checkDir,"Actions-IPSet.png");ShowMain();BundledFiles();if(buttons.Controls.OfType<TableLayoutPanel>().SelectMany(c=>c.Controls.OfType<MintPicker>()).Count()!=2)throw new Exception("Template picker missing.");
-  CaptureOption(checkDir,"Actions-Templates.png");section=0;ShowMain();ServiceReport();if(buttons.Controls.OfType<Button>().Count()!=1||buttons.Controls.Count!=4)throw new Exception("Status needs one back action and three read-only rows.");buttons.Controls.OfType<Button>().Single().PerformClick();if(head.Text!=Parts[0])throw new Exception("Status back failed.");
-  section=3;ShowMain();if(buttons.Controls.OfType<SettingsSwitch>().Count()!=1)throw new Exception("Switch missing.");
-  section=3;ShowMain();TestSetup();if(buttons.Controls.OfType<TableLayoutPanel>().SelectMany(c=>c.Controls.OfType<MintPicker>()).Count()!=2)throw new Exception("Tests picker missing.");
-  section=1;ShowMain();RenderPrompt("GameFilterChoice",""); if(mainMenu||nav[0].Enabled)throw new Exception("Submenu guard failed");
+  FindBack();CaptureOption(checkDir,"Actions-IPSet.png");ShowMain();BundledFiles();if(buttons.Controls.OfType<TableLayoutPanel>().SelectMany(c=>c.Controls.OfType<MintPicker>()).Count()!=2)throw new Exception("Template picker missing.");
+  FindBack();CaptureOption(checkDir,"Actions-Templates.png");section=0;ShowMain();ServiceReport();if(buttons.Controls.Count!=4)throw new Exception("Status needs one back action and three read-only rows.");FindBack().PerformClick();if(head.Text!=Parts[0])throw new Exception("Status back failed.");
+  section=3;ShowMain();if(headerSwitch==null||!headerSwitch.Visible||!headerSwitch.Compact||headerSwitch.Parent!=queryHeader||query.Right>headerSwitch.Left||buttons.Controls.OfType<SettingsSwitch>().Any())throw new Exception("Compact header switch missing.");
+  section=3;ShowMain();DiagnosticsPage();FindBack();CaptureOption(checkDir,"Actions-Diagnostics.png");ShowMain();TestSetup();if(headerSwitch!=null)throw new Exception("Switch persisted on a subpage.");FindBack();CaptureOption(checkDir,"Actions-Tests.png");if(buttons.Controls.OfType<TableLayoutPanel>().SelectMany(c=>c.Controls.OfType<MintPicker>()).Count()!=2)throw new Exception("Tests picker missing.");
+  section=1;ShowMain();
+  choices.AddRange(new[]{new Pick("1","TCP and UDP"),new Pick("2","TCP"),new Pick("3","UDP"),new Pick("4","Change TCP port range (current: 1024-65535)"),new Pick("5","Change UDP port range (current: 1024-65535)"),new Pick("6","Change TCP and UDP port ranges"),new Pick("7","Disable"),new Pick("0","Back")});
+  RenderPrompt("GameFilterChoice","");if(mainMenu||nav[0].Enabled)throw new Exception("Submenu guard failed");FindBack();
+  if(!buttons.Controls.OfType<SoftButton>().Any(x=>x.Text=="Выключить"&&x.DangerSolid&&Object.Equals(x.Tag,"full")))throw new Exception("Danger button missing.");
+  CaptureOption(checkDir,"Actions-Game.png");
+  ShowMain();section=0;activeAction=1;choices.AddRange(new[]{new Pick("1","general (ALT).bat"),new Pick("2","general (SIMPLE FAKE).bat"),new Pick("0","Back")});RenderPrompt("choice","");FindBack();
+  var actions=buttons.Controls.OfType<TableLayoutPanel>().SelectMany(x=>x.Controls.OfType<FlowLayoutPanel>()).SelectMany(x=>x.Controls.OfType<SoftButton>()).ToArray();
+  if(actions.Length!=2||!actions[0].Primary||!actions[1].Danger)throw new Exception("Profile action row missing.");actions[0].VerifyPrimaryFeedback();
+  CaptureOption(checkDir,"Actions-Profile.png");
   ShowMain();
   if(!nav[0].Enabled)throw new Exception("Navigation did not resume");
   using(var example=new SettingsSwitch{Text="Animation",Width=330,Height=91,ForceAnimationForPreview=true}){
@@ -327,7 +359,7 @@ sealed class Dashboard : Form {
    if(example.KnobPosition>0.01f)throw new Exception("Switch does not reach OFF.");
    buttons.Controls.Remove(example);
   }
-  File.WriteAllText(Path.Combine(checkDir,"layout.txt"),"Verified 3 categories and nested Updates page by mouse-click handlers, navigation lock/unlock for submenus, card placement and screenshots.");
+  File.WriteAllText(Path.Combine(checkDir,"layout.txt"),"Verified 3 categories, centered Back rows, service/game actions and primary hover/pressed colors, compact tools switch, navigation, card placement and screenshots.");
   Hide();
  }
  [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
@@ -392,6 +424,10 @@ sealed class Dashboard : Form {
   if(String.IsNullOrEmpty(lastTestReport)||!File.Exists(lastTestReport))return;
   try { Process.Start("notepad.exe","\""+lastTestReport+"\""); }catch(Exception e){lastCheck=e.Message;RefreshStatus();}
  }
+ void DiagnosticsPage(){
+  HideAutoSwitch();buttons.Controls.Clear();head.Text="Диагностика";query.Text="Проверка возможных конфликтов.";
+  Add("Запустить диагностику",Diagnose);AddBack(ShowMain);
+ }
  void Diagnose(){
   string service=State("zapret"),divert=State("WinDivert"); string cfg=File.Exists(Path.Combine(dir,"bin","winws2.exe"))?"Движок найден":"Не найден winws2.exe";
   lastDiagnostic="Zapret: "+service.ToLowerInvariant()+". WinDivert: "+divert.ToLowerInvariant()+". "+cfg+".";
@@ -412,18 +448,35 @@ sealed class Dashboard : Form {
   if(pick.Items.Count>0)pick.SelectedIndex=Math.Min(Math.Max(selected,0),pick.Items.Count-1);
   FormRow(form,pick);FormRow(form,pick.OptionsPanel);return pick;
  }
- void FormButtons(TableLayoutPanel form,string apply,Action action,Action back){
-  var row=new FlowLayoutPanel{WrapContents=false,Height=59,Margin=new Padding(2,0,0,4),BackColor=Bg};
-  var b=new SoftButton{Text=apply,Width=171,Height=52,Font=new Font("Segoe UI Semibold",10.5f)};
-  var close=new SoftButton{Text="Назад",Width=108,Height=52,Font=new Font("Segoe UI Semibold",10.5f)};
-  b.Click+=(s,e)=>action();close.Click+=(s,e)=>back();row.Controls.Add(b);row.Controls.Add(close);FormRow(form,row);
+ void FormButtons(TableLayoutPanel form,string apply,Action action,Action back,Action remove=null){
+  var row=new FlowLayoutPanel{WrapContents=false,Height=54,Margin=new Padding(0,0,0,0),BackColor=Bg};
+  var b=new SoftButton{Text=apply,Primary=true,Width=171,Height=48,Margin=new Padding(8,0,9,0),Font=new Font("Segoe UI Semibold",10.5f)};
+  b.Click+=(sender,e)=>action();row.Controls.Add(b);
+  if(remove!=null){var danger=new SoftButton{Text="Удалить службы",Danger=true,Width=171,Height=48,Margin=new Padding(0),Font=b.Font};danger.Click+=(sender,e)=>remove();row.Controls.Add(danger);}
+  FormRow(form,row);
+  AddBack(back);
  }
+ void AddBack(Action back){
+  var row=new Panel{Height=57,Width=600,Tag="full",Margin=new Padding(0,14,9,0),BackColor=Bg};
+  var b=new SoftButton{Text="Назад",Back=true,Width=160,Height=44,Font=new Font("Segoe UI Semibold",10.5f)};
+  Action position=()=>b.Location=new Point(Math.Max(0,(row.ClientSize.Width-b.Width)/2),0);
+  row.Resize+=(sender,e)=>position();b.Click+=(sender,e)=>back();row.Controls.Add(b);position();
+  buttons.Controls.Add(row);buttons.SetFlowBreak(row,true);FitCards();
+ }
+ void LayoutToolsHeader(){
+  int reserve=headerSwitch==null?0:headerSwitch.Width+12;
+  query.SetBounds(0,0,Math.Max(1,queryHeader.ClientSize.Width-reserve),queryHeader.ClientSize.Height);
+  if(headerSwitch!=null)headerSwitch.Location=new Point(Math.Max(0,queryHeader.ClientSize.Width-headerSwitch.Width),(queryHeader.ClientSize.Height-headerSwitch.Height)/2);
+ }
+ void HideAutoSwitch(){if(headerSwitch!=null){queryHeader.Controls.Remove(headerSwitch);headerSwitch.Dispose();headerSwitch=null;LayoutToolsHeader();}}
  void AddAutoSwitch(){
+  HideAutoSwitch();
   bool enabled=false;try{enabled=LocalActions.Auto(dir);}catch(IOException){}
-  var card=new SettingsSwitch{Text="Автопроверка обновлений",Checked=enabled,Height=66,Width=238,Margin=new Padding(0,0,9,10),Tag="full",AccessibleName="Автопроверка обновлений"};
-  card.CheckedChanged+=(s,e)=>{if(updating||!mainMenu)return;try{LocalActions.Auto(dir,card.Checked);lastCheck=card.Checked?"Автопроверка включена":"Автопроверка выключена";RefreshStatus();}
+  var card=new SettingsSwitch{Text="Автопроверка обновлений",Checked=enabled,Height=38,Width=258,Compact=true,AccessibleName="Автопроверка обновлений"};
+  headerSwitch=card;
+  card.CheckedChanged+=(sender,e)=>{if(updating||!mainMenu)return;try{LocalActions.Auto(dir,card.Checked);lastCheck=card.Checked?"Автопроверка включена":"Автопроверка выключена";RefreshStatus();}
    catch(Exception ex){lastCheck=ex.Message;ShowMain();RefreshStatus();}};
-  buttons.Controls.Add(card);FitCards();
+  queryHeader.Controls.Add(card);LayoutToolsHeader();
  }
  void IpsetPicker(){
   try{
@@ -443,7 +496,7 @@ sealed class Dashboard : Form {
   finally{updating=false;buttons.Enabled=true;ShowMain();RefreshStatus();RefreshProfile();}
  }
  void TestSetup(){
-  string[] names=StockTests.Names(dir);
+  HideAutoSwitch();string[] names=StockTests.Names(dir);
   if(names.Length==0){ReturnPage("Нет профилей для тестирования.");return;}
   buttons.Controls.Clear();head.Text="Тесты профилей";query.Text="Выбери тип и профили. Тест временно запускает их из отдельной копии.";
   var form=PickerForm();var type=Picker(form,"Тип теста",new[]{"Стандартный проверочный тест (HTTP и пинг)","Штатная проверка DPI"},0);
@@ -473,15 +526,23 @@ sealed class Dashboard : Form {
  void FitCards(){
   int space=Math.Max(190,buttons.ClientSize.Width-23);
   int width=space>=650?(space-24)/2:space-12;
-  foreach(Control c in buttons.Controls) {if(Object.Equals(c.Tag,"full"))c.Width=space-12; else if(c is SoftButton || c is SettingsSwitch)c.Width=width;}
+  foreach(Control c in buttons.Controls) {if(Object.Equals(c.Tag,"full"))c.Width=space-12; else if(!Object.Equals(c.Tag,"fixed")&&(c is SoftButton || c is SettingsSwitch))c.Width=width;}
  }
  void NavState(){
+  if(headerSwitch!=null)headerSwitch.Enabled=mainMenu&&!updating;
   for(int i=0;i<nav.Count;i++){nav[i].Selected=i==(section>=2?2:section);nav[i].Enabled=mainMenu&&!updating;nav[i].Invalidate();}
  }
- void Add(string name,Action a,int w=238) { AddCard(name,"",a); }
+ void Add(string name,Action a,int w=238) {
+  if(name=="Назад"||name.StartsWith("←  Назад")){AddBack(a);return;}
+  AddCard(name,"",a);
+ }
  void AddCard(string name,string detail,Action a,bool navigate=true){
   var b=new SoftButton{Text=name,Detail=detail,Navigate=navigate,Radius=18,Height=detail.Length==0?48:85,Width=238,Font=new Font("Segoe UI Semibold",10.5f),Margin=new Padding(0,0,9,10)};
-  b.Danger=name.StartsWith("Удалить")||name.TrimStart('✓',' ').Equals("Выключить");b.AccessibleName=name;b.AccessibleDescription=detail;b.Click+=(s,e)=>a();buttons.Controls.Add(b);FitCards();
+  b.Danger=name.StartsWith("Удалить")||name.TrimStart('✓',' ').Equals("Выключить");
+  b.DangerSolid=name.TrimStart('✓',' ').Equals("Выключить");if(b.DangerSolid)b.Tag="full";
+  b.Primary=detail.Length==0&&(name=="Применить"||name=="Сохранить"||name=="Запустить тест"||name=="Запустить диагностику");
+  if(b.Primary){b.Width=180;b.Tag="fixed";}
+  b.AccessibleName=name;b.AccessibleDescription=detail;b.Click+=(s,e)=>a();buttons.Controls.Add(b);FitCards();
  }
  void Say(string s) {
   if(recent.Count>=45)recent.Dequeue();recent.Enqueue(s);
@@ -498,7 +559,7 @@ sealed class Dashboard : Form {
  }
  void OpenEngine(){
   try {
-   mainMenu=false;removeAfterProfile=false;NavState();choices.Clear();types.Clear();buttons.Controls.Clear();
+   HideAutoSwitch();mainMenu=false;removeAfterProfile=false;NavState();choices.Clear();types.Clear();buttons.Controls.Clear();
    var p=Engine.Start(dir);proc=p;
    p.OutputDataReceived+=(s,e)=>{if(e.Data!=null) UI(()=>{if(proc==p) Line(e.Data);});};
    p.ErrorDataReceived+=(s,e)=>{if(e.Data!=null) UI(()=>{if(proc==p) Say(e.Data);});};
@@ -534,7 +595,7 @@ sealed class Dashboard : Form {
   if(inlineBatch&&key=="menu_choice"){
    inlineBatch=false;buttons.Enabled=true;lastCheck=outcome.Length==0?"Штатное действие завершилось. Текущее состояние можно проверить в «Статусе».":outcome;RefreshStatus();RefreshProfile();
   }
-  query.Text=prompt;buttons.Controls.Clear();mainMenu=key=="menu_choice";NavState();
+  HideAutoSwitch();query.Text=prompt;buttons.Controls.Clear();mainMenu=key=="menu_choice";NavState();
   if(!mainMenu){head.Text=activeAction>=0&&activeAction<Names.Length?Names[activeAction]:Parts[section];
    if(key=="choice")query.Text="Выбери профиль для службы";
    if(key=="GameFilterChoice")query.Text="Выбери режим или настрой диапазоны портов";
@@ -549,8 +610,7 @@ sealed class Dashboard : Form {
    if(profiles.Length==0){query.Text="Не удалось прочитать список профилей.";Add("Назад",()=>Send("0"));}
    else{
     var form=PickerForm();var select=Picker(form,"Профиль Zapret",profiles.Select(x=>x.Caption),0);
-    FormButtons(form,"Применить",()=>{inlineBatch=true;lastCheck="Установка службы…";RefreshStatus();Send(profiles[select.SelectedIndex].Id);},()=>Send("0"));
-    var remove=new SoftButton{Text="Удалить службы",Danger=true,Height=48,Margin=new Padding(8,3,13,12)};remove.Click+=(s,e)=>{removeAfterProfile=true;Send("0");};FormRow(form,remove);
+    FormButtons(form,"Применить",()=>{inlineBatch=true;lastCheck="Установка службы…";RefreshStatus();Send(profiles[select.SelectedIndex].Id);},()=>Send("0"),()=>{removeAfterProfile=true;Send("0");});
    }
   } else if(key=="CHOICE") {Add("Нет",()=>Send("N"),126);Add("Да",()=>Send("Y"),126);}
   else if(key=="GameFilterRangeInput"){
@@ -568,7 +628,8 @@ sealed class Dashboard : Form {
    Add("Применить",()=>{if(a.SelectedIndex>=0&&b.SelectedIndex>=0)Send(t[a.SelectedIndex].Id+" "+f[b.SelectedIndex].Id);},128);
    Add("Назад",()=>Send("0"),100);
   } else {
-   foreach(var x in choices.ToArray()){var id=x.Id;Add(LocalChoice(x.Caption),()=>Send(id));var last=buttons.Controls.OfType<SoftButton>().LastOrDefault();if(last!=null&&x.Caption.Trim().StartsWith("*")){last.Selected=true;last.Invalidate();}}
+   var items=choices.OrderBy(x=>LocalChoice(x.Caption)=="Назад"?2:LocalChoice(x.Caption).TrimStart('✓',' ')=="Выключить"?1:0).ToArray();
+   foreach(var x in items){var id=x.Id;string name=LocalChoice(x.Caption);Add(name,()=>Send(id));var last=buttons.Controls.OfType<SoftButton>().LastOrDefault();if(last!=null&&x.Caption.Trim().StartsWith("*")&&name!="Назад"){last.Selected=true;last.Invalidate();}}
    if(choices.Count==0) Add("Назад",()=>Send("0"),115);
   }
   choices.Clear();types.Clear();captureFiles=false;
@@ -607,7 +668,7 @@ sealed class Dashboard : Form {
  }
  void ServiceSelect(){MainAction(1);}
  void ShowMain(){
-  buttons.SuspendLayout();buttons.Controls.Clear();stateValues.Clear();mainMenu=true;activeAction=-1;NavState();
+  HideAutoSwitch();buttons.SuspendLayout();buttons.Controls.Clear();stateValues.Clear();mainMenu=true;activeAction=-1;NavState();
   head.Text=Parts[section];query.Text=Descs[section];
   if(section==0){
    ServiceChips();AddCard("Выбор службы","Выбрать профиль, установить или удалить службу",ServiceSelect);
@@ -625,7 +686,7 @@ sealed class Dashboard : Form {
     if(n==11){detail="Релизы и версии на GitHub";if(offered!=null)title="Обновить до "+offered.Version;}
     int action=n;AddCard(title,detail,()=>MainAction(action),n==4||n==5||n==7||n==8||n==13);
    }
-   if(section==2)Add("Назад",()=>{section=3;ShowMain();});
+   if(section==2)AddBack(()=>{section=3;ShowMain();});
    if(section==3&&lastDiagnostic.Length>0){InfoRow("Результат диагностики",lastDiagnostic);AddCard("Штатная диагностика с исправлением","Отдельное действие, может затронуть службы",RepairDiagnostics);}
    if(section==3&&File.Exists(lastTestReport))AddCard("Открыть отчёт тестов","Отчёт, сохранённый штатным тестом",OpenReport);
   }
@@ -637,7 +698,7 @@ sealed class Dashboard : Form {
   InfoRow("Драйвер WinDivert",State("WinDivert"));
   int n=Process.GetProcessesByName("winws").Length+Process.GetProcessesByName("winws2").Length;
   InfoRow("Процессы Zapret",n==0?"Не запущены":"Запущено: "+n);
-  Add("←  Назад к службе",ShowMain);
+  AddBack(ShowMain);
  }
  void BundledFiles(){
   try{
@@ -663,7 +724,7 @@ sealed class Dashboard : Form {
   try {
    if(!Regex.IsMatch(value,@"^(?:[0-9, \-]{0,250}|[YN])$"))throw new InvalidOperationException("Недопустимый ввод.");
    if(proc==null||proc.HasExited)throw new IOException("Сначала открой меню заново.");
-   mainMenu=false;NavState();if(inlineBatch)buttons.Enabled=false;else buttons.Controls.Clear();query.Text="Выполняется…";proc.StandardInput.WriteLine(value);
+   HideAutoSwitch();mainMenu=false;NavState();if(inlineBatch)buttons.Enabled=false;else buttons.Controls.Clear();query.Text="Выполняется…";proc.StandardInput.WriteLine(value);
   }catch(Exception e){Say(e.Message);}
  }
  bool OtherService(){
@@ -691,7 +752,7 @@ sealed class Dashboard : Form {
    await InlineWork("Проверяю записи hosts…",()=>LocalActions.UpdateHosts(home));return;
   }
   if(n==11){if(offered!=null)await Install();else await Check(true);return;}
-  if(n==12){Diagnose();return;}
+  if(n==12){DiagnosticsPage();return;}
   if(n==13){TestSetup();return;}
   if(n==1||n==2){
    if(OtherService()){MessageBox.Show(this,"Обнаружена служба из другой папки. Приложение не будет её трогать.","Elegia Zapret");return;}
@@ -1010,7 +1071,7 @@ sealed class SettingsSwitch : CheckBox {
  readonly Stopwatch motion=new Stopwatch();
  readonly System.Windows.Forms.Timer frames=new System.Windows.Forms.Timer{Interval=15};
  const float Millis=220;
- public float KnobPosition{get{return thumb;}} public bool ForceAnimationForPreview=false;
+ public float KnobPosition{get{return thumb;}} public bool ForceAnimationForPreview=false,Compact=false;
  public SettingsSwitch(){
   AutoSize=false;Cursor=Cursors.Hand;DoubleBuffered=true;ResizeRedraw=true;Font=new Font("Segoe UI Semibold",10.5f);
   SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
@@ -1037,7 +1098,18 @@ sealed class SettingsSwitch : CheckBox {
   return Color.FromArgb((int)(a.R+(b.R-a.R)*t),(int)(a.G+(b.G-a.G)*t),(int)(a.B+(b.B-a.B)*t));
  }
  protected override void OnPaint(PaintEventArgs e){
-  var g=e.Graphics;g.Clear(Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;if(Width<100||Height<50)return;
+  var g=e.Graphics;g.Clear(Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
+  if(Compact){
+   if(Width<110||Height<29)return;
+   var compact=new Rectangle(0,3,Width-1,Height-7);
+   using(var shape=SoftButton.PathFor(compact,12))using(var b=new SolidBrush(over?Theme.Hover:Theme.Card))using(var p=new Pen(over||Focused?Theme.AccentBorder:Theme.Line)){g.FillPath(b,shape);g.DrawPath(p,shape);}
+   var trackBox=new Rectangle(compact.Right-51,compact.Top+(compact.Height-20)/2,38,20);
+   using(var shape=SoftButton.PathFor(trackBox,10))using(var b=new SolidBrush(Blend(Theme.Line,Theme.Accent,thumb)))g.FillPath(b,shape);
+   using(var b=new SolidBrush(Color.White))g.FillEllipse(b,trackBox.X+2+18*thumb,trackBox.Y+2,16,16);
+   using(var font=new Font("Segoe UI",9f))TextRenderer.DrawText(g,Text,font,new Rectangle(13,compact.Top,Math.Max(1,compact.Width-72),compact.Height),Theme.Secondary,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+   return;
+  }
+  if(Width<100||Height<50)return;
   var card=new Rectangle(7,5,Width-15,Height-15);
   for(int n=3;n>=0;n--)using(var path=SoftButton.PathFor(new Rectangle(card.X,card.Y+4+n,card.Width,card.Height),18))using(var b=new SolidBrush(Color.FromArgb(17,0,0,0)))g.FillPath(b,path);
   using(var path=SoftButton.PathFor(card,18))using(var b=new SolidBrush(over?Color.FromArgb(31,36,44):Color.FromArgb(24,28,34)))using(var p=new Pen(over||Focused?Color.FromArgb(62,115,111):Color.FromArgb(37,42,50))){g.FillPath(b,path);g.DrawPath(p,path);}
