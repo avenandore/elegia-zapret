@@ -295,9 +295,9 @@ sealed class Dashboard : Form {
    Application.DoEvents();
    if(section!=n||buttons.Controls.Count!=expected[n]||head.Text!=Parts[n]||!nav[n==2||n==3?2:n].Selected||!buttons.Controls.OfType<SoftButton>().All(c=>c.Right<=buttons.ClientSize.Width))
     throw new Exception("Layout navigation failed in "+Parts[n]);
-   if(true)using(var bitmap=new Bitmap(Width,Height)){DrawToBitmap(bitmap,new Rectangle(0,0,bitmap.Width,bitmap.Height));bitmap.Save(Path.Combine(checkDir,new[]{"Actions-Service.png","Actions-Filters.png","Actions-Updates.png","Actions-Tools.png"}[n]),System.Drawing.Imaging.ImageFormat.Png);}
+   using(var bitmap=new Bitmap(Width,Height)){DrawToBitmap(bitmap,new Rectangle(0,0,bitmap.Width,bitmap.Height));bitmap.Save(Path.Combine(checkDir,new[]{"Actions-Service.png","Actions-Filters.png","Actions-Updates.png","Actions-Tools.png"}[n]),System.Drawing.Imaging.ImageFormat.Png);}
   }
-  section=0;ShowMain();if(stateValues.Count!=3||nav.Count!=3||nav.Any(x=>String.IsNullOrEmpty(x.IconKind)))throw new Exception("Mint status chips or vector navigation missing.");
+  section=0;ShowMain();if(stateValues.Count!=3||stateValues.Any(x=>x.Bottom>x.Parent.ClientSize.Height||x.Width>x.Parent.ClientSize.Width)||nav.Count!=3||nav.Any(x=>String.IsNullOrEmpty(x.IconKind)))throw new Exception("Mint status chips or vector navigation missing.");
   for(int n=0;n<3;n++){Width=n==0?810:n==1?1080:1400;Application.DoEvents();FitCards();if(buttons.Controls.Cast<Control>().Any(c=>c.Right>buttons.ClientSize.Width))throw new Exception("Responsive cards overflow.");}Width=1080;
   section=1;ShowMain();IpsetPicker();if(!buttons.Controls.OfType<TableLayoutPanel>().SelectMany(c=>c.Controls.OfType<MintPicker>()).Any(x=>x.Items.Count==3))throw new Exception("IPSet picker missing.");
   var ipPicker=buttons.Controls.OfType<TableLayoutPanel>().SelectMany(c=>c.Controls.OfType<MintPicker>()).Single();
@@ -398,7 +398,7 @@ sealed class Dashboard : Form {
   ReturnPage("Диагностика завершена. Настройки не изменены.");
  }
  TableLayoutPanel PickerForm(){
-  var form=new TableLayoutPanel{ColumnCount=1,RowCount=0,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Width=460,MinimumSize=new Size(300,0),MaximumSize=new Size(480,0),Margin=new Padding(3),Padding=new Padding(5,0,10,5),BackColor=Bg,Tag="full"};
+  var form=new TableLayoutPanel{ColumnCount=1,RowCount=0,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Width=460,MinimumSize=new Size(460,0),MaximumSize=new Size(460,0),Margin=new Padding(3),Padding=new Padding(5,0,10,5),BackColor=Bg,Tag="full"};
   form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
   buttons.Controls.Add(form);buttons.SetFlowBreak(form,true);FitCards();return form;
  }
@@ -585,15 +585,18 @@ sealed class Dashboard : Form {
  }
  void ServiceChips(){
   stateValues.Clear();
-  var strip=new TableLayoutPanel{ColumnCount=3,RowCount=1,Width=700,Height=60,Tag="full",Margin=new Padding(0,0,9,16),BackColor=Bg};
+  var strip=new FlowLayoutPanel{WrapContents=false,Width=700,Height=68,Tag="full",Margin=new Padding(0,0,9,16),BackColor=Bg};
   string[] labels={"Служба Zapret","Драйвер WinDivert","Процессы Zapret"};
+  var tiles=new List<Surface>();
   for(int i=0;i<3;i++){
-   strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/3));
-   var tile=new Surface{Dock=DockStyle.Fill,Margin=new Padding(0,0,i==2?0:12,0),BackColor=Bg};
-   var l=new Label{Text=labels[i],Dock=DockStyle.Top,Height=25,Padding=new Padding(13,7,0,0),ForeColor=Muted,BackColor=Color.Transparent,Font=new Font("Segoe UI",9)};
-   var v=new Label{Text="Проверяю…",Dock=DockStyle.Fill,Padding=new Padding(13,0,0,5),ForeColor=Muted,BackColor=Color.Transparent,Font=new Font("Segoe UI Semibold",10),TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};
-   tile.Controls.Add(v);tile.Controls.Add(l);stateValues.Add(v);strip.Controls.Add(tile,i,0);
+   var tile=new Surface{Width=215,Height=64,Margin=new Padding(0,0,i==2?0:12,0),BackColor=Bg};
+   var l=new Label{Text=labels[i],Location=new Point(13,9),Size=new Size(185,19),ForeColor=Muted,BackColor=Color.Transparent,Font=new Font("Segoe UI",9),AutoEllipsis=true};
+   var v=new Label{Text="Проверяю…",Location=new Point(13,32),Size=new Size(185,23),ForeColor=Muted,BackColor=Color.Transparent,Font=new Font("Segoe UI Semibold",10),TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};
+   tile.Controls.Add(l);tile.Controls.Add(v);stateValues.Add(v);tiles.Add(tile);strip.Controls.Add(tile);
+   tile.Resize+=(sender,e)=>{l.Width=Math.Max(1,tile.ClientSize.Width-26);v.Width=l.Width;};
   }
+  Action fit=()=>{int width=Math.Max(60,(strip.ClientSize.Width-24)/3);foreach(var tile in tiles)tile.Width=width;};
+  strip.Resize+=(sender,e)=>fit();fit();
   buttons.Controls.Add(strip);buttons.SetFlowBreak(strip,true);RefreshServiceChips();
  }
  void RefreshServiceChips(){
